@@ -10,11 +10,13 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -775,19 +777,301 @@ def _resolve_linked_gitdir(worktree_path: Path) -> Path | None:
     return None
 
 
+_OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+
+
+def _parse_packed_head_refs(common_dir: Path) -> dict[str, str]:
+    """Return {branch_name: oid} for refs/heads/* entries in common_dir/packed-refs."""
+    packed = common_dir / "packed-refs"
+    refs: dict[str, str] = {}
+    if not packed.is_file() or packed.is_symlink():
+        return refs
+    try:
+        for raw_line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or line.startswith("^"):
+                continue
+            parts = line.split(" ", 1)
+            if len(parts) != 2:
+                continue
+            oid, refname = parts
+            if refname.startswith("refs/heads/") and _OID_RE.match(oid):
+                branch = refname.removeprefix("refs/heads/")
+                if branch:
+                    refs[branch] = oid
+    except OSError:
+        return refs
+    return refs
+
+
+def _validate_branch_name(branch: str | None) -> str | None:
+    if not branch or not isinstance(branch, str):
+        return None
+    cleaned = branch.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("/")
+        or cleaned.endswith("/")
+        or ".." in cleaned.split("/")
+        or "\\" in cleaned
+    ):
+        return None
+    return cleaned
+
+
+def _resolve_worktree_branch(
+    worktree_path: Path,
+    *,
+    repo_inventory: Any | None = None,
+    allowed_branch: str | None = None,
+) -> str | None:
+    """Resolve the single branch ref this linked worktree is authorized to update.
+
+    Git inventory / linked worktree ``HEAD`` symbolic ref defines the checked-out
+    task branch; detached HEAD returns None (no branch ref updates permitted).
+    """
+    explicit = _validate_branch_name(allowed_branch)
+    if explicit is not None:
+        return explicit
+    if repo_inventory is not None:
+        resolved_wt = worktree_path.resolve(strict=False)
+        for wt in repo_inventory.worktrees:
+            if wt.path.resolve(strict=False) == resolved_wt:
+                if wt.detached:
+                    return None
+                branch = _validate_branch_name(wt.branch)
+                if branch is not None:
+                    return branch
+                break
+    wt_gitdir = _resolve_linked_gitdir(worktree_path)
+    if wt_gitdir is not None:
+        head_file = wt_gitdir / "HEAD"
+        try:
+            if head_file.is_file() and not head_file.is_symlink():
+                text = head_file.read_text(encoding="utf-8").strip()
+                if text.startswith("ref: refs/heads/"):
+                    return _validate_branch_name(text.removeprefix("ref: refs/heads/"))
+        except OSError:
+            pass
+    return None
+
+
+class _RefIsolationStage:
+    """Kernel-enforced per-branch ref isolation for ``common_dir/refs/heads``.
+
+    Mounts a private staging directory at ``common_dir/refs/heads`` (and
+    ``common_dir/logs/refs/heads``), overlays every other branch ref (both loose
+    and packed) as kernel read-only bind mounts (``--ro-bind`` -> EROFS on direct
+    writes, EBUSY on Git lock-rename/unlink), and syncs ONLY ``allowed_branch``
+    back to the host repository after validating it is a real commit OID.
+
+    ``packed-refs``, ``refs/remotes/*``, ``refs/tags/*``, ``config``, ``hooks``,
+    ``HEAD``, and sibling worktree gitdirs remain strictly kernel read-only.
+    """
+
+    def __init__(self, common_dir: Path, *, allowed_branch: str | None) -> None:
+        self.common_dir = common_dir.resolve(strict=False)
+        self.allowed_branch = _validate_branch_name(allowed_branch)
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="wc-ref-stage-")
+        self._root = Path(self._tmpdir.name)
+        self.stage_heads = self._root / "refs_heads"
+        self.stage_ro_refs = self._root / "ro_refs"
+        self.stage_logs_heads = self._root / "logs_refs_heads"
+        self.stage_heads.mkdir()
+        self.stage_ro_refs.mkdir()
+        self.stage_logs_heads.mkdir()
+
+        self.mounts: list[tuple[str, Path, Path]] = []
+        self._last_synced_oid: str | None = None
+        self._synced_log_size: int = 0
+        self._sync_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._watcher: threading.Thread | None = None
+
+        self._prepare_mounts()
+
+    def _prepare_mounts(self) -> None:
+        host_heads = self.common_dir / "refs" / "heads"
+        if host_heads.is_dir() and not host_heads.is_symlink():
+            self.mounts.append(("--bind", self.stage_heads, host_heads))
+            loose_refs: dict[str, Path] = {}
+            for dirpath, _dirnames, filenames in os.walk(host_heads):
+                base = Path(dirpath)
+                for fname in filenames:
+                    full = base / fname
+                    if full.is_symlink() or not full.is_file():
+                        continue
+                    rel = full.relative_to(host_heads).as_posix()
+                    loose_refs[rel] = full
+            packed_refs = _parse_packed_head_refs(self.common_dir)
+
+            if self.allowed_branch is not None:
+                staged_allowed = self.stage_heads / self.allowed_branch
+                staged_allowed.parent.mkdir(parents=True, exist_ok=True)
+                if self.allowed_branch in loose_refs:
+                    content = loose_refs[self.allowed_branch].read_bytes()
+                    staged_allowed.write_bytes(content)
+                    raw = content.decode("utf-8", errors="replace").strip()
+                    if _OID_RE.match(raw):
+                        self._last_synced_oid = raw
+                elif self.allowed_branch in packed_refs:
+                    oid = packed_refs[self.allowed_branch]
+                    staged_allowed.write_text(f"{oid}\n", encoding="utf-8")
+                    self._last_synced_oid = oid
+
+            other_branches = sorted((set(loose_refs) | set(packed_refs)) - ({self.allowed_branch} if self.allowed_branch else set()))
+            for branch in other_branches:
+                placeholder = self.stage_heads / branch
+                try:
+                    placeholder.parent.mkdir(parents=True, exist_ok=True)
+                    placeholder.touch(exist_ok=True)
+                except OSError:
+                    continue
+                if branch in loose_refs:
+                    src = loose_refs[branch]
+                else:
+                    ro_copy = self.stage_ro_refs / branch
+                    ro_copy.parent.mkdir(parents=True, exist_ok=True)
+                    ro_copy.write_text(f"{packed_refs[branch]}\n", encoding="utf-8")
+                    ro_copy.chmod(0o444)
+                    src = ro_copy
+                self.mounts.append(("--ro-bind", src, host_heads / branch))
+
+        host_logs_heads = self.common_dir / "logs" / "refs" / "heads"
+        if host_logs_heads.is_dir() and not host_logs_heads.is_symlink():
+            self.mounts.append(("--bind", self.stage_logs_heads, host_logs_heads))
+            loose_logs: dict[str, Path] = {}
+            for dirpath, _dirnames, filenames in os.walk(host_logs_heads):
+                base = Path(dirpath)
+                for fname in filenames:
+                    full = base / fname
+                    if full.is_symlink() or not full.is_file():
+                        continue
+                    rel = full.relative_to(host_logs_heads).as_posix()
+                    loose_logs[rel] = full
+            if self.allowed_branch is not None:
+                staged_log = self.stage_logs_heads / self.allowed_branch
+                staged_log.parent.mkdir(parents=True, exist_ok=True)
+                if self.allowed_branch in loose_logs:
+                    data = loose_logs[self.allowed_branch].read_bytes()
+                    staged_log.write_bytes(data)
+                    self._synced_log_size = len(data)
+            for branch in sorted(set(loose_logs) - ({self.allowed_branch} if self.allowed_branch else set())):
+                placeholder = self.stage_logs_heads / branch
+                try:
+                    placeholder.parent.mkdir(parents=True, exist_ok=True)
+                    placeholder.touch(exist_ok=True)
+                except OSError:
+                    continue
+                self.mounts.append(("--ro-bind", loose_logs[branch], host_logs_heads / branch))
+
+    def sync_to_host(self) -> None:
+        if self.allowed_branch is None:
+            return
+        with self._sync_lock:
+            staged = self.stage_heads / self.allowed_branch
+            if not staged.exists() or staged.is_symlink() or not staged.is_file():
+                return
+            try:
+                new_oid = staged.read_text(encoding="utf-8", errors="strict").strip()
+            except (OSError, UnicodeDecodeError):
+                return
+            if not _OID_RE.match(new_oid):
+                return
+            if new_oid != self._last_synced_oid:
+                verify = subprocess.run(
+                    ["git", "--git-dir", str(self.common_dir), "cat-file", "-t", new_oid],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if verify.returncode != 0 or verify.stdout.strip() != "commit":
+                    return
+                expected_old = (
+                    self._last_synced_oid
+                    if self._last_synced_oid is not None
+                    else "0" * len(new_oid)
+                )
+                upd = subprocess.run(
+                    [
+                        "git",
+                        "--git-dir",
+                        str(self.common_dir),
+                        "-c",
+                        "core.logAllRefUpdates=false",
+                        "update-ref",
+                        "--no-deref",
+                        f"refs/heads/{self.allowed_branch}",
+                        new_oid,
+                        expected_old,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if upd.returncode == 0:
+                    self._last_synced_oid = new_oid
+            staged_log = self.stage_logs_heads / self.allowed_branch
+            if staged_log.exists() and not staged_log.is_symlink() and staged_log.is_file():
+                try:
+                    data = staged_log.read_bytes()
+                    if len(data) > self._synced_log_size:
+                        delta = data[self._synced_log_size:]
+                        host_log = self.common_dir / "logs" / "refs" / "heads" / self.allowed_branch
+                        host_log.parent.mkdir(parents=True, exist_ok=True)
+                        with host_log.open("ab") as out:
+                            out.write(delta)
+                        self._synced_log_size = len(data)
+                except OSError:
+                    pass
+
+    def start_watcher(self, interval: float = 0.2) -> None:
+        if self.allowed_branch is None or self._watcher is not None:
+            return
+
+        def _loop() -> None:
+            while not self._stop_event.wait(interval):
+                self.sync_to_host()
+
+        self._watcher = threading.Thread(target=_loop, name="wc-ref-sync", daemon=True)
+        self._watcher.start()
+
+    def stop_and_final_sync(self) -> None:
+        self._stop_event.set()
+        if self._watcher is not None:
+            self._watcher.join(timeout=2.0)
+            self._watcher = None
+        self.sync_to_host()
+
+    def close(self) -> None:
+        self._tmpdir.cleanup()
+
+
 def _worktree_mount_isolation_command(
     command: list[str],
     *,
     worktree_path: Path,
     repo_inventory: Any | None = None,
+    strict_rootfs: bool = False,
+    ref_stage: _RefIsolationStage | None = None,
 ) -> list[str]:
-    """Isolate a managed linked worktree using bwrap mount-namespace only.
+    """Unified minimum protection floor for all managed/hosted linked worktree profiles.
 
-    Deliberately keeps the host PID namespace and host /proc intact (no
-    ``--unshare-pid`` or ``--proc /proc``) so ``writer-session host-check`` and
-    ``qp-nexus`` /proc lineage checks keep working, while mounting the canonical
-    checkout, Controller metadata, and all sibling worktrees read-only (EROFS)
-    at the kernel layer.
+    Profiles:
+    - Default / ``auto`` (``strict_rootfs=False``): keeps host rootfs + host ``/proc``
+      intact while mounting canonical checkout, sibling linked worktrees, and
+      ``common_dir`` (``.git/config``, ``.git/hooks``, ``.git/HEAD``,
+      ``.git/packed-refs``, ``.git/refs/remotes``, ``.git/refs/tags``,
+      ``.git/worktrees/<sibling>``, ``.git/worktree-controller/*``) strictly kernel
+      read-only (``--ro-bind`` -> EROFS).
+    - Explicit ``bwrap`` (``strict_rootfs=True``): strictly NARROWS the floor with
+      ``--ro-bind / /``, ``--proc /proc`` (without ``--unshare-pid`` so host PID
+      lineage remains visible), and ``--tmpfs /tmp``, while applying the exact same
+      minimal narrowed Git/worktree mounts — NEVER mounting entire ``common_dir`` rw.
+
+    When ``ref_stage`` is supplied, ``refs/heads`` and ``logs/refs/heads`` are
+    isolated so ONLY the current task branch may be updated and synced to host, while
+    ``main`` and all other branch refs fail closed (EROFS/EBUSY).
     """
     bwrap_path = shutil.which("bwrap")
     if bwrap_path is None or not _bwrap_available(bwrap_path):
@@ -801,15 +1085,30 @@ def _worktree_mount_isolation_command(
     canonical_root = inv.canonical_path.resolve(strict=False)
     common_dir = inv.common_dir.resolve(strict=False)
 
-    argv = [
-        bwrap_path,
-        "--die-with-parent",
-        "--bind",
-        "/",
-        "/",
-        "--dev",
-        "/dev",
-    ]
+    if strict_rootfs:
+        argv = [
+            bwrap_path,
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+        ]
+    else:
+        argv = [
+            bwrap_path,
+            "--die-with-parent",
+            "--bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+        ]
 
     ro_roots: list[Path] = []
     seen_ro: set[Path] = set()
@@ -827,14 +1126,16 @@ def _worktree_mount_isolation_command(
     for ro_root in ro_roots:
         argv.extend(["--ro-bind", str(ro_root), str(ro_root)])
 
-    # Allow only the minimal Git shared subpaths needed for linked-worktree Git ops,
-    # plus the 0-byte advisory repo.lock file so read-only host-check/status flock
-    # works while all Controller metadata JSON files remain strictly read-only.
+    # Allow only the minimal Git shared subpaths needed for linked-worktree Git ops
+    # (objects + this worktree's own gitdir + optional shallow/modules), plus the
+    # 0-byte advisory repo.lock file so read-only host-check/status flock works while
+    # all Controller metadata, config, hooks, HEAD, packed-refs, refs/remotes, and
+    # refs/tags remain strictly kernel read-only.
     rw_paths: list[Path] = []
     wt_gitdir = _resolve_linked_gitdir(target_wt)
     if wt_gitdir is not None and wt_gitdir.exists():
         rw_paths.append(wt_gitdir)
-    for sub in ("objects", "refs", "logs", "packed-refs", "shallow", "modules"):
+    for sub in ("objects", "shallow", "modules"):
         sub_path = common_dir / sub
         if sub_path.exists():
             rw_paths.append(sub_path)
@@ -850,6 +1151,10 @@ def _worktree_mount_isolation_command(
         seen_rw.add(resolved_rw)
         argv.extend(["--bind", str(resolved_rw), str(resolved_rw)])
 
+    if ref_stage is not None:
+        for flag, src, dst in ref_stage.mounts:
+            argv.extend([flag, str(src), str(dst)])
+
     argv.extend(["--bind", str(target_wt), str(target_wt)])
     argv.append("--")
     argv.extend(command)
@@ -862,6 +1167,8 @@ def _sandbox_command(
     sandbox: str | None,
     worktree_path: Path,
     common_dir: Path | None,
+    repo_inventory: Any | None = None,
+    ref_stage: _RefIsolationStage | None = None,
 ) -> list[str]:
     if sandbox is None:
         return command
@@ -873,6 +1180,18 @@ def _sandbox_command(
                 "bwrap sandbox was explicitly requested but is unavailable in this environment",
             )
         return command
+    if (
+        common_dir is not None
+        and common_dir != worktree_path
+        and (repo_inventory is not None or (common_dir.exists() and worktree_path.exists()))
+    ):
+        return _worktree_mount_isolation_command(
+                command,
+                worktree_path=worktree_path,
+                repo_inventory=repo_inventory,
+                strict_rootfs=True,
+                ref_stage=ref_stage,
+            )
     argv = [
         bwrap_path,
         "--die-with-parent",
@@ -885,15 +1204,10 @@ def _sandbox_command(
         "/proc",
         "--tmpfs",
         "/tmp",
-        "--bind",
-        str(worktree_path),
-        str(worktree_path),
     ]
     if common_dir is not None and common_dir != worktree_path:
-        argv.extend(["--bind", str(common_dir), str(common_dir)])
-        controller_dir = common_dir / "worktree-controller"
-        if controller_dir.exists():
-            argv.extend(["--ro-bind", str(controller_dir), str(controller_dir)])
+        argv.extend(["--ro-bind", str(common_dir), str(common_dir)])
+    argv.extend(["--bind", str(worktree_path), str(worktree_path)])
     argv.append("--")
     argv.extend(command)
     return argv
@@ -1199,28 +1513,37 @@ def run_main(argv: list[str] | None = None) -> int:
                                           holder, admitted["lease_id"])
             finished = True
             return result if result >= 0 else 128 - result
-        if parsed.sandbox == "bwrap" and common_dir is not None:
-            launch_command = _sandbox_command(
-                command,
-                sandbox=parsed.sandbox,
-                worktree_path=path,
-                common_dir=common_dir,
-            )
-        elif common_dir is not None and (
+        if common_dir is None and parsed.sandbox == "bwrap":
+            governed_bwrap = governed_target(path, load_metadata=False)
+            if governed_bwrap is not None and not _is_protected_canonical_path(path):
+                common_dir = resolve_repository(governed_bwrap[1])[1]
+        use_unified_isolation = common_dir is not None and (
             execution == "managed"
+            or parsed.sandbox == "bwrap"
             or (
                 hosted
                 and governed_target(path, load_metadata=False) is not None
                 and not _is_protected_canonical_path(path)
             )
-        ):
-            # Enforce kernel mount-namespace write isolation by default for managed
-            # linked worktrees (sandbox=None or sandbox="auto"), failing closed if
-            # bwrap is unavailable while preserving the host PID namespace for /proc
-            # lineage checks.
+        )
+        ref_stage: _RefIsolationStage | None = None
+        if use_unified_isolation and common_dir is not None:
+            # Enforce unified minimum protection floor across ALL profiles (None, auto,
+            # bwrap) with per-branch ref isolation; explicit --sandbox bwrap strictly
+            # narrows rootfs (--ro-bind / /, --tmpfs /tmp, --proc /proc) without ever
+            # widening Git metadata mounts.
+            repo_inv = inventory(path)
+            allowed_branch = _resolve_worktree_branch(
+                path,
+                repo_inventory=repo_inv,
+            )
+            ref_stage = _RefIsolationStage(common_dir, allowed_branch=allowed_branch)
             launch_command = _worktree_mount_isolation_command(
                 command,
                 worktree_path=path,
+                repo_inventory=repo_inv,
+                strict_rootfs=(parsed.sandbox == "bwrap"),
+                ref_stage=ref_stage,
             )
         elif parsed.sandbox is not None and common_dir is not None:
             launch_command = _sandbox_command(
@@ -1229,7 +1552,25 @@ def run_main(argv: list[str] | None = None) -> int:
                 worktree_path=path,
                 common_dir=common_dir,
             )
-        result = subprocess.run(launch_command, cwd=path, env=environment, check=False).returncode
+        if launch_command is not command:
+            cmd0 = command[0]
+            if "/" in cmd0:
+                candidate_cmd = Path(cmd0) if os.path.isabs(cmd0) else (path / cmd0)
+                if not candidate_cmd.exists():
+                    raise FileNotFoundError(cmd0)
+            elif shutil.which(cmd0, path=environment.get("PATH")) is None:
+                raise FileNotFoundError(cmd0)
+        if ref_stage is not None:
+            ref_stage.start_watcher()
+            try:
+                result = subprocess.run(
+                    launch_command, cwd=path, env=environment, check=False
+                ).returncode
+            finally:
+                ref_stage.stop_and_final_sync()
+                ref_stage.close()
+        else:
+            result = subprocess.run(launch_command, cwd=path, env=environment, check=False).returncode
         finished = True
         return result if result >= 0 else 128 - result
     except KeyboardInterrupt:
