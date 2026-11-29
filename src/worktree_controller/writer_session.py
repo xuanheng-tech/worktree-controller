@@ -758,6 +758,104 @@ def _bwrap_available(bwrap_path: str) -> bool:
     return probe.returncode == 0
 
 
+def _resolve_linked_gitdir(worktree_path: Path) -> Path | None:
+    marker = worktree_path / ".git"
+    try:
+        if marker.is_file():
+            text = marker.read_text(encoding="utf-8").strip()
+            if text.startswith("gitdir:"):
+                raw = Path(text.split(":", 1)[1].strip())
+                return (
+                    raw.resolve(strict=False)
+                    if raw.is_absolute()
+                    else (worktree_path / raw).resolve(strict=False)
+                )
+    except OSError:
+        return None
+    return None
+
+
+def _worktree_mount_isolation_command(
+    command: list[str],
+    *,
+    worktree_path: Path,
+    repo_inventory: Any | None = None,
+) -> list[str]:
+    """Isolate a managed linked worktree using bwrap mount-namespace only.
+
+    Deliberately keeps the host PID namespace and host /proc intact (no
+    ``--unshare-pid`` or ``--proc /proc``) so ``writer-session host-check`` and
+    ``qp-nexus`` /proc lineage checks keep working, while mounting the canonical
+    checkout, Controller metadata, and all sibling worktrees read-only (EROFS)
+    at the kernel layer.
+    """
+    bwrap_path = shutil.which("bwrap")
+    if bwrap_path is None or not _bwrap_available(bwrap_path):
+        raise ControllerError(
+            "SANDBOX_UNAVAILABLE",
+            "bwrap mount isolation is required for managed linked worktree execution "
+            "but is unavailable in this environment",
+        )
+    inv = repo_inventory if repo_inventory is not None else inventory(worktree_path)
+    target_wt = worktree_path.resolve(strict=False)
+    canonical_root = inv.canonical_path.resolve(strict=False)
+    common_dir = inv.common_dir.resolve(strict=False)
+
+    argv = [
+        bwrap_path,
+        "--die-with-parent",
+        "--bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+    ]
+
+    ro_roots: list[Path] = []
+    seen_ro: set[Path] = set()
+    for candidate in (
+        canonical_root,
+        common_dir,
+        *(wt.path.resolve(strict=False) for wt in inv.worktrees),
+    ):
+        if candidate == target_wt or candidate in seen_ro:
+            continue
+        if candidate.exists():
+            seen_ro.add(candidate)
+            ro_roots.append(candidate)
+    ro_roots.sort(key=lambda p: (len(p.parts), str(p)))
+    for ro_root in ro_roots:
+        argv.extend(["--ro-bind", str(ro_root), str(ro_root)])
+
+    # Allow only the minimal Git shared subpaths needed for linked-worktree Git ops,
+    # plus the 0-byte advisory repo.lock file so read-only host-check/status flock
+    # works while all Controller metadata JSON files remain strictly read-only.
+    rw_paths: list[Path] = []
+    wt_gitdir = _resolve_linked_gitdir(target_wt)
+    if wt_gitdir is not None and wt_gitdir.exists():
+        rw_paths.append(wt_gitdir)
+    for sub in ("objects", "refs", "logs", "packed-refs", "shallow", "modules"):
+        sub_path = common_dir / sub
+        if sub_path.exists():
+            rw_paths.append(sub_path)
+    lock_file = MetadataStore(common_dir).lock_file
+    if lock_file.is_file() and not lock_file.is_symlink():
+        rw_paths.append(lock_file)
+
+    seen_rw: set[Path] = set()
+    for rw_path in rw_paths:
+        resolved_rw = rw_path.resolve(strict=False)
+        if resolved_rw in seen_rw:
+            continue
+        seen_rw.add(resolved_rw)
+        argv.extend(["--bind", str(resolved_rw), str(resolved_rw)])
+
+    argv.extend(["--bind", str(target_wt), str(target_wt)])
+    argv.append("--")
+    argv.extend(command)
+    return argv
+
+
 def _sandbox_command(
     command: list[str],
     *,
@@ -1101,7 +1199,30 @@ def run_main(argv: list[str] | None = None) -> int:
                                           holder, admitted["lease_id"])
             finished = True
             return result if result >= 0 else 128 - result
-        if parsed.sandbox is not None and common_dir is not None:
+        if parsed.sandbox == "bwrap" and common_dir is not None:
+            launch_command = _sandbox_command(
+                command,
+                sandbox=parsed.sandbox,
+                worktree_path=path,
+                common_dir=common_dir,
+            )
+        elif common_dir is not None and (
+            execution == "managed"
+            or (
+                hosted
+                and governed_target(path, load_metadata=False) is not None
+                and not _is_protected_canonical_path(path)
+            )
+        ):
+            # Enforce kernel mount-namespace write isolation by default for managed
+            # linked worktrees (sandbox=None or sandbox="auto"), failing closed if
+            # bwrap is unavailable while preserving the host PID namespace for /proc
+            # lineage checks.
+            launch_command = _worktree_mount_isolation_command(
+                command,
+                worktree_path=path,
+            )
+        elif parsed.sandbox is not None and common_dir is not None:
             launch_command = _sandbox_command(
                 command,
                 sandbox=parsed.sandbox,

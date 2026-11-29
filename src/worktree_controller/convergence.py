@@ -204,16 +204,75 @@ def _in_use(
     return None
 
 
-def _is_candidate(record: MetadataRecord) -> bool:
-    """feature/audit in any candidate state, plus a frozen hotfix handoff.
+def _is_candidate(
+    record: MetadataRecord,
+    *,
+    automatic_integration_continuation: bool = False,
+) -> bool:
+    """feature/audit in any candidate state, frozen hotfix handoff, or PUBLISHED integration.
 
     A frozen hotfix handoff follows the same handoff routes as feature/audit; every
-    other hotfix state keeps its own flow.
+    other hotfix state keeps its own flow. When ``automatic_integration_continuation``
+    is enabled by policy, a ``PUBLISHED`` integration checkout is also eligible for
+    guarded post-publication continuation release.
     """
 
     if record.role in CONVERGED_ROLES:
         return record.lifecycle in CANDIDATE_STATES
-    return record.role == "hotfix" and record.lifecycle == "HANDOFF_READY"
+    if record.role == "hotfix" and record.lifecycle == "HANDOFF_READY":
+        return True
+    return (
+        automatic_integration_continuation
+        and record.role == "integration"
+        and record.lifecycle == "PUBLISHED"
+    )
+
+
+def _published_integration_receipt(
+    snapshot: MetadataSnapshot,
+    item: WorktreeGitState,
+    record: MetadataRecord,
+) -> tuple[Any | None, str | None, str | None]:
+    """Resolve the exact REMOTE_VERIFIED publication receipt for a PUBLISHED integration checkout."""
+    from .lifecycle import _matching_publication_receipts
+    from .semantics import effective_intent_state
+
+    matches = _matching_publication_receipts(snapshot, item, record)
+    if len(matches) != 1:
+        if not matches:
+            return (
+                None,
+                "PUBLICATION_RECEIPT_REQUIRED",
+                "no matching REMOTE_VERIFIED publication receipt with released lease was found",
+            )
+        return (
+            None,
+            "PUBLICATION_RECEIPT_AMBIGUOUS",
+            "multiple matching publication receipts exist; inspect recovery-guide",
+        )
+    receipt = matches[0]
+    for intent in snapshot.integration_intents.values():
+        if intent.intent_id == receipt.intent_id:
+            continue
+        if effective_intent_state(snapshot, intent) not in TERMINAL_INTEGRATION_STATES and (
+            intent.allocation_id == record.allocation_id
+            or record.allocation_id in intent.source_allocations
+        ):
+            return (
+                None,
+                "INTEGRATION_LINEAGE_ACTIVE",
+                "another non-terminal integration intent still references this checkout",
+            )
+    if any(
+        other.lifecycle != "RELEASED" and record.allocation_id in other.source_allocations
+        for other in snapshot.records.values()
+    ):
+        return (
+            None,
+            "INTEGRATION_LINEAGE_ACTIVE",
+            "another unreleased allocation still references this checkout as a source",
+        )
+    return receipt, None, None
 
 
 def _integration_bound(snapshot: MetadataSnapshot, record: MetadataRecord) -> bool:
@@ -660,6 +719,22 @@ def _converge(
     threshold = initial_threshold
     grace = settings.grace_minutes / 60.0
 
+    # Evaluate PUBLISHED integration candidates first when automatic_integration_continuation
+    # is enabled so releasing them can unblock dependent HANDOFF_READY source checkouts in
+    # the same pass.
+    if policy.automatic_integration_continuation:
+        rows.sort(
+            key=lambda entry: (
+                0
+                if entry[1] is not None
+                and entry[1].role == "integration"
+                and entry[1].lifecycle == "PUBLISHED"
+                else 1
+            )
+        )
+
+    from .recovery_guidance import guide_argv
+
     findings: list[dict[str, Any]] = []
     released = 0
     for item, record, busy in rows:
@@ -679,10 +754,21 @@ def _converge(
                 owner_action="run doctor, then adopt or recover the checkout through Controller",
             )
             continue
+        latest_record = snapshot.records.get(record.allocation_id)
+        if latest_record is not None and latest_record.lifecycle == "RELEASED":
+            row.update(
+                outcome=RELEASED,
+                lifecycle="RELEASED",
+                reason="released by published integration continuation in this pass",
+            )
+            continue
         if busy is not None:
             row.update(outcome=LIVE, reason=busy)
             continue
-        if not _is_candidate(record):
+        if not _is_candidate(
+            record,
+            automatic_integration_continuation=policy.automatic_integration_continuation,
+        ):
             row.update(
                 outcome=SKIPPED,
                 reason=f"role {record.role} / lifecycle {record.lifecycle} has its own flow",
@@ -730,21 +816,51 @@ def _converge(
                 ),
             )
             continue
-        if _integration_bound(snapshot, record):
-            row.update(outcome=BLOCKED, reason="integration lineage still references this checkout")
-            continue
-        route, hold = _route(
-            repository.canonical_path,
-            item,
-            record,
-            published,
-            remote=policy.publication_remote,
-            release_unintegrated=settings.release_unintegrated_handoffs,
+        is_published_integration = (
+            policy.automatic_integration_continuation
+            and record.role == "integration"
+            and record.lifecycle == "PUBLISHED"
         )
-        row["route"] = route
-        if route == "hold-handoff":
-            row.update(outcome=BLOCKED, reason=hold)
-            continue
+        publication_receipt = None
+        if is_published_integration:
+            if not published or not is_ancestor(repository.canonical_path, item.head, published):
+                row.update(
+                    outcome=BLOCKED,
+                    code="DELIVERABLE_NOT_PUBLISHED",
+                    reason="PUBLISHED integration HEAD is not an ancestor of the publication target",
+                    recovery_argv=guide_argv(str(repository.canonical_path), str(item.path)),
+                )
+                continue
+            publication_receipt, receipt_err_code, receipt_err_reason = (
+                _published_integration_receipt(snapshot, item, record)
+            )
+            if publication_receipt is None:
+                row.update(
+                    outcome=BLOCKED,
+                    code=receipt_err_code,
+                    reason=receipt_err_reason,
+                    recovery_argv=guide_argv(str(repository.canonical_path), str(item.path)),
+                )
+                continue
+            route = "release-published-integration"
+            row["route"] = route
+            row["publication_receipt_id"] = publication_receipt.receipt_id
+        else:
+            if _integration_bound(snapshot, record):
+                row.update(outcome=BLOCKED, reason="integration lineage still references this checkout")
+                continue
+            route, hold = _route(
+                repository.canonical_path,
+                item,
+                record,
+                published,
+                remote=policy.publication_remote,
+                release_unintegrated=settings.release_unintegrated_handoffs,
+            )
+            row["route"] = route
+            if route == "hold-handoff":
+                row.update(outcome=BLOCKED, reason=hold)
+                continue
         # An ACTIVE allocation with no lease, process, binding or Git activity is a
         # session that ended without telling anyone (common for clients that do not
         # use writer leases). It waits the full dynamic threshold, then is parked
@@ -768,6 +884,7 @@ def _converge(
                 "release",
                 "release-published-handoff",
                 "release-retained-handoff",
+                "release-published-integration",
             }:
                 row.update(
                     outcome=PREREQUISITE,
@@ -779,15 +896,27 @@ def _converge(
                     repository_path,
                     target=Path(item.path),
                     expected_record_version=record.record_version,
-                    owner_release=record.owner,
+                    owner_release=None if is_published_integration else record.owner,
                     teardown_reproducible_venv=any(
                         resource["state"] == "registered"
                         for resource in record.disposable_resources
                     ),
+                    publication_receipt_id=(
+                        publication_receipt.receipt_id if publication_receipt is not None else None
+                    ),
                     dry_run=True,
                 )
             except ControllerError as exc:
-                row.update(outcome=BLOCKED, reason=str(exc), code=exc.code)
+                row.update(
+                    outcome=BLOCKED,
+                    reason=str(exc),
+                    code=exc.code,
+                    **(
+                        {"recovery_argv": guide_argv(str(repository.canonical_path), str(item.path))}
+                        if is_published_integration
+                        else {}
+                    ),
+                )
                 continue
             row.update(
                 outcome=PLANNED,
@@ -827,21 +956,52 @@ def _converge(
                 )
                 current = _reload(repository_path, item)
                 row["parked"] = True
-            current = _register_venv(repository_path, item, current)
-            current = _close(repository_path, item, current, route, actor)
-            receipt = release(
-                repository_path,
-                target=Path(item.path),
-                expected_record_version=current.record_version,
-                owner_release=current.owner,
-                teardown_reproducible_venv=any(
-                    resource["state"] == "registered" for resource in current.disposable_resources
+            if is_published_integration:
+                # Never auto-register or auto-delete unclassified ignored content (such as
+                # an unverified .venv/) on a PUBLISHED integration checkout. Only already
+                # registered reproducible venvs or clean checkouts proceed to release.
+                receipt = release(
+                    repository_path,
+                    target=Path(item.path),
+                    expected_record_version=current.record_version,
+                    owner_release=None,
+                    teardown_reproducible_venv=any(
+                        resource["state"] == "registered"
+                        for resource in current.disposable_resources
+                    ),
+                    publication_receipt_id=publication_receipt.receipt_id,
+                )
+            else:
+                current = _register_venv(repository_path, item, current)
+                current = _close(repository_path, item, current, route, actor)
+                receipt = release(
+                    repository_path,
+                    target=Path(item.path),
+                    expected_record_version=current.record_version,
+                    owner_release=current.owner,
+                    teardown_reproducible_venv=any(
+                        resource["state"] == "registered"
+                        for resource in current.disposable_resources
+                    ),
+                )
+        except ControllerError as exc:
+            row.update(
+                outcome=BLOCKED,
+                reason=str(exc),
+                code=exc.code,
+                **(
+                    {"recovery_argv": guide_argv(str(repository.canonical_path), str(item.path))}
+                    if is_published_integration
+                    else {}
                 ),
             )
-        except ControllerError as exc:
-            row.update(outcome=BLOCKED, reason=str(exc), code=exc.code)
             continue
         released += 1
+        if is_published_integration:
+            # Reload snapshot so dependent HANDOFF_READY source worktrees see the
+            # integration intent transitioned to RELEASED within the same pass.
+            with store.lock(exclusive=False):
+                snapshot = store._load_unlocked()
         row.update(
             outcome=RELEASED,
             reason=f"{route} then guarded release",
