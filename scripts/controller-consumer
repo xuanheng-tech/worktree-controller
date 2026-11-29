@@ -267,6 +267,137 @@ _SENSITIVE_REQUEST_BASENAMES = frozenset({
     ".authority.key",
     "authority.key",
 })
+_SENSITIVE_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx")
+
+# Strictly closed allowlist for structured host-mediated `agent-session` calls
+# reachable from protected canonical checkouts. Host-admin subcommands
+# (`deliver submit/adopt/execute`, `grant register/revoke`, `admit`, `launch`,
+# `task handoff/continue`) stay strictly excluded.
+_AGENT_SESSION_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_AGENT_SESSION_POSINT_LARGE_RE = re.compile(r"^[1-9][0-9]{0,11}$")
+_AGENT_SESSION_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z0-9._:/ -]{1,256}$")
+_AGENT_SESSION_DEST_PATH_RE = re.compile(r"^[A-Za-z0-9._:/ -]{1,256}$")
+_AGENT_SESSION_GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/@^{}~-]{1,128}$")
+_AGENT_SESSION_REL_SUBPATH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,256}$")
+_AGENT_SESSION_DOMAIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
+_AGENT_SESSION_MODES = frozenset({"canonical-readonly", "managed-worktree", "research-workspace"})
+_AGENT_SESSION_NET_PROFILES = frozenset({"offline", "public-data"})
+_AGENT_SESSION_DELIVER_ACTIONS = {
+    "request": {
+        "value_flags": {
+            "--source-file": "source_file",
+            "--source": "source_file",
+            "--request-file": "request_file",
+            "--request-b64": "b64",
+            "--drive-grant-id": "id",
+            "--drive-grant-prefix": "drive_prefix",
+            "--drive-folder-id": "id",
+            "--destination": "dest_path",
+            "--task-id": "id",
+            "--session-id": "id",
+            "--client-id": "id",
+            "--client": "id",
+            "--delivery-id": "id",
+            "--idempotency-key": "idem",
+            "--note": "reason",
+            "--expected-sha256": "hex64",
+            "--expected-bytes": "posint_large",
+        },
+        "bool_flags": frozenset({"--dry-run", "--execute", "--json", "--wait"}),
+        "repeatable_flags": frozenset(),
+        "required_flags": frozenset(),
+        "xor_flags": ("--source-file", "--source", "--request-file", "--request-b64"),
+    },
+    "status": {
+        "value_flags": {"--delivery-id": "id", "--request-id": "id"},
+        "bool_flags": frozenset({"--json", "--verbose"}),
+        "repeatable_flags": frozenset(),
+        "required_flags": frozenset(),
+        "xor_flags": ("--delivery-id", "--request-id"),
+    },
+    "inspect": {
+        "value_flags": {"--delivery-id": "id", "--request-id": "id"},
+        "bool_flags": frozenset({"--json"}),
+        "repeatable_flags": frozenset(),
+        "required_flags": frozenset(),
+        "xor_flags": ("--delivery-id", "--request-id"),
+    },
+    "recover": {
+        "value_flags": {"--delivery-id": "id", "--request-id": "id"},
+        "bool_flags": frozenset({"--json", "--dry-run"}),
+        "repeatable_flags": frozenset(),
+        "required_flags": frozenset(),
+        "xor_flags": ("--delivery-id", "--request-id"),
+    },
+    "list": {
+        "value_flags": {
+            "--task-id": "id",
+            "--state": "state",
+            "--limit": "posint",
+            "--drive-grant-id": "id",
+        },
+        "bool_flags": frozenset({"--json"}),
+        "repeatable_flags": frozenset(),
+        "required_flags": frozenset(),
+        "xor_flags": None,
+    },
+}
+_AGENT_SESSION_GRANT_LIST_SPEC = {
+    "value_flags": {},
+    "bool_flags": frozenset({"--json"}),
+    "repeatable_flags": frozenset(),
+    "required_flags": frozenset(),
+    "xor_flags": None,
+}
+_AGENT_SESSION_READINESS_SPEC = {
+    "value_flags": {
+        "--client": "id",
+        "--mode": "session_mode",
+        "--repo": "safe_dir",
+        "--repo-ref": "git_ref",
+        "--repo-subpath": "rel_subpath",
+        "--path": "safe_dir",
+        "--workspace-id": "id",
+        "--network-profile": "network_profile",
+        "--allow-domain": "domain",
+        "--drive-grant-id": "id",
+        "--drive-grant-prefix": "drive_prefix",
+        "--drive-folder-id": "id",
+        "--destination": "dest_path",
+        "--memory-bytes": "posint_large",
+    },
+    "bool_flags": frozenset({
+        "--needs-repo-write",
+        "--no-needs-repo-write",
+        "--needs-compute",
+        "--no-needs-compute",
+        "--needs-public-data",
+        "--no-needs-public-data",
+        "--needs-repo-read",
+        "--no-needs-repo-read",
+        "--needs-report-output",
+        "--delivery-required",
+        "--skip-live-drive",
+        "--require-coordination-ready",
+        "--json",
+    }),
+    "repeatable_flags": frozenset({"--allow-domain"}),
+    "required_flags": frozenset(),
+    "xor_flags": None,
+}
+_AGENT_SESSION_COORD_PROBE_SPEC = {
+    "value_flags": {
+        "--path": "safe_dir",
+        "--state": "safe_dir",
+        "--vault": "safe_dir",
+        "--catalog-ref": "git_ref",
+    },
+    "bool_flags": frozenset({"--json"}),
+    "repeatable_flags": frozenset(),
+    "required_flags": frozenset(),
+    "xor_flags": None,
+}
+_WORKTREE_SESSION_SANDBOX_MODES = frozenset({"auto", "bwrap", "scoped-file"})
 
 
 def _present(path):
@@ -806,6 +937,34 @@ def _is_readonly_research_workspace_help(tokens, *, had_env_prefix):
     )
 
 
+def _is_readonly_agent_session_help(tokens, *, had_env_prefix):
+    """Allow only pure argparse ``--help``/``-h``/``--version`` discovery for allowed ``agent-session`` verbs."""
+    if had_env_prefix or not tokens:
+        return False
+    if not _is_trusted_user_exe(tokens[0], "agent-session"):
+        return False
+    args = tokens[1:]
+    if len(args) == 1 and args[0] in ("-h", "--help", "--version"):
+        return True
+    if len(args) == 2 and args[0] in ("deliver", "grant", "readiness", "coordination") and args[1] in ("-h", "--help"):
+        return True
+    if (
+        len(args) == 3
+        and args[0] == "deliver"
+        and args[1] in _AGENT_SESSION_DELIVER_ACTIONS
+        and args[2] in ("-h", "--help")
+    ):
+        return True
+    if len(args) == 3 and args[0] == "grant" and args[1] == "list" and args[2] in ("-h", "--help"):
+        return True
+    return (
+        len(args) == 3
+        and args[0] == "coordination"
+        and args[1] == "probe"
+        and args[2] in ("-h", "--help")
+    )
+
+
 def _canonical_readonly_config_dir():
     return Path.home().resolve(strict=False) / ".config" / "worktree-controller"
 
@@ -955,30 +1114,124 @@ def _is_configured_readonly_cli(tokens, touched_canonical_roots, *, had_env_pref
     return False
 
 
+def _verify_managed_linked_worktree(expanded, target_root):
+    """Verify with Controller that ``expanded`` is an ACTIVE Controller-managed linked worktree."""
+    controller = Path.home() / ".local/bin/worktree-controller"
+    try:
+        result = subprocess.run(
+            [str(controller), "writer-session", "describe", str(expanded)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if result.returncode != 0:
+        return False
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        return False
+    decision = payload.get("decision") if isinstance(payload, dict) else None
+    if not isinstance(decision, dict):
+        return False
+    if decision.get("code") != "WRITER_SESSION_DESCRIBED" or decision.get("admission") == "REFUSED":
+        return False
+    repo_path = decision.get("repository_path")
+    wt_path = decision.get("worktree_path")
+    allocation_id = decision.get("allocation_id")
+    if (
+        not isinstance(repo_path, str)
+        or not repo_path
+        or not isinstance(wt_path, str)
+        or not wt_path
+        or not isinstance(allocation_id, str)
+        or not allocation_id
+    ):
+        return False
+    resolved_repo = Path(repo_path).resolve(strict=False)
+    resolved_wt = Path(wt_path).resolve(strict=False)
+    if resolved_wt == resolved_repo:
+        return False
+    if resolved_wt != target_root.resolve(strict=False):
+        return False
+    if decision.get("lifecycle") != "ACTIVE":
+        return False
+    return (
+        decision.get("writer_requirement") == "REQUIRED"
+        or decision.get("role") in {"integration", "verification"}
+    )
+
+
 def _is_safe_worktree_session(args, cwd):
-    """Allow `worktree-session` fast-path only when `--path` is not a protected canonical checkout."""
-    target = None
+    """Allow `worktree-session` from canonical guard only for help or verified managed linked worktrees.
+
+    Ungoverned host directories, protected/unprotected canonical checkouts, forged
+    linked worktrees, and inner commands that reach back into a protected canonical
+    checkout or another linked worktree are all refused fail-closed.
+    """
+    if len(args) == 1 and args[0] in ("-h", "--help"):
+        return True
+    known_flags = {"--path", "--client-id", "--session-id", "--run-id", "--sandbox"}
+    parsed = {}
+    inner_tokens = None
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--":
+            inner_tokens = args[i + 1 :]
             break
-        if arg == "--path" and i + 1 < len(args):
-            target = args[i + 1]
-            i += 2
-            continue
-        if arg.startswith("--path="):
-            target = arg.split("=", 1)[1]
+        if not arg.startswith("-"):
+            inner_tokens = args[i:]
+            break
+        if "=" in arg:
+            flag, val = arg.split("=", 1)
+            if flag not in known_flags or flag in parsed or not val or any(c in val for c in "\x00\n\r"):
+                return False
+            parsed[flag] = val
             i += 1
             continue
-        i += 1
-    if not target:
+        if arg in known_flags:
+            if arg in parsed or i + 1 >= len(args):
+                return False
+            val = args[i + 1]
+            if not val or any(c in val for c in "\x00\n\r"):
+                return False
+            parsed[arg] = val
+            i += 2
+            continue
         return False
+    if not inner_tokens:
+        return False
+    if not {"--path", "--client-id", "--session-id"}.issubset(parsed):
+        return False
+    if "--sandbox" in parsed and parsed["--sandbox"] not in _WORKTREE_SESSION_SANDBOX_MODES:
+        return False
+    target = parsed["--path"]
     expanded = Path(os.path.expanduser(target))
     if not expanded.is_absolute():
         expanded = Path(cwd) / expanded
-    kind, _root, protected = inspect_governed_root(expanded)
-    return not (kind == "canonical" and protected)
+    try:
+        if expanded.is_symlink() or not expanded.is_dir():
+            return False
+    except OSError:
+        return False
+    kind, target_root, protected = inspect_governed_root(expanded)
+    if kind != "linked" or protected or target_root is None:
+        return False
+    if not _verify_managed_linked_worktree(expanded, target_root):
+        return False
+    inner_cmd = shlex.join(inner_tokens)
+    inner_canonical, inner_linked, inner_uncertain = collect_bash_governed_targets(
+        inner_cmd, str(expanded.resolve(strict=False))
+    )
+    if inner_canonical or inner_uncertain:
+        return False
+    resolved_target_root = target_root.resolve(strict=False)
+    for linked_root in inner_linked:
+        if linked_root.resolve(strict=False) != resolved_target_root:
+            return False
+    return True
 
 
 def _is_safe_system_cmd_token(raw_token):
@@ -1157,10 +1410,12 @@ def _is_strict_readonly_stage(stage, cwd, *, get_canonical_roots=None, configure
         return _is_readonly_tool_skill_sync(tokens, had_env_prefix=had_env_prefix)
     if cmd == "research-workspace":
         return _is_readonly_research_workspace_help(tokens, had_env_prefix=had_env_prefix)
+    if cmd == "agent-session":
+        return _is_readonly_agent_session_help(tokens, had_env_prefix=had_env_prefix)
     if cmd == "worktree-session":
         return (
             not had_env_prefix
-            and _is_safe_governance_cmd_token(raw_cmd)
+            and _is_trusted_user_exe(raw_cmd, "worktree-session")
             and _is_safe_worktree_session(args, cwd)
         )
     if cmd == "cd":
@@ -1379,25 +1634,9 @@ def _is_trusted_research_workspace_exe(token):
     return _is_trusted_user_exe(token, "research-workspace")
 
 
-def _is_safe_research_request_file(raw_path):
-    """Allow only non-symlink absolute JSON files outside credential and internal state roots."""
-    if not raw_path or not (raw_path.startswith("/") or raw_path.startswith("~/")):
-        return False
-    expanded = Path(os.path.expanduser(raw_path))
-    if not expanded.is_absolute():
-        return False
-    try:
-        if expanded.is_symlink():
-            return False
-    except OSError:
-        return False
-    lexical = Path(os.path.normpath(str(expanded)))
-    try:
-        resolved = expanded.resolve(strict=False)
-    except OSError:
-        return False
+def _sensitive_blocked_roots():
     home = Path.home().resolve(strict=False)
-    blocked_roots = (
+    return (
         home / ".ssh",
         home / ".gnupg",
         home / ".aws",
@@ -1411,6 +1650,42 @@ def _is_safe_research_request_file(raw_path):
         Path("/dev"),
         Path("/root"),
     )
+
+
+def _has_symlink_component(path):
+    """Return True if ``path`` or any existing ancestor component is a symlink."""
+    cur = path
+    while True:
+        try:
+            st = cur.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return True
+        else:
+            if stat.S_ISLNK(st.st_mode):
+                return True
+        if cur == cur.parent:
+            break
+        cur = cur.parent
+    return False
+
+
+def _is_safe_research_request_file(raw_path):
+    """Allow only non-symlink absolute JSON files outside credential and internal state roots."""
+    if not raw_path or not (raw_path.startswith("/") or raw_path.startswith("~/")):
+        return False
+    expanded = Path(os.path.expanduser(raw_path))
+    if not expanded.is_absolute():
+        return False
+    if _has_symlink_component(expanded):
+        return False
+    lexical = Path(os.path.normpath(str(expanded)))
+    try:
+        resolved = expanded.resolve(strict=False)
+    except OSError:
+        return False
+    blocked_roots = _sensitive_blocked_roots()
     for candidate in (lexical, resolved):
         if candidate.suffix != ".json":
             return False
@@ -1423,9 +1698,73 @@ def _is_safe_research_request_file(raw_path):
     return True
 
 
-def _validate_research_job_flag_value(kind, value):
+def _is_safe_delivery_source_file(raw_path):
+    """Allow only non-symlink absolute files outside credential, state, and Git metadata roots."""
+    if not raw_path or not (raw_path.startswith("/") or raw_path.startswith("~/")):
+        return False
+    if any(ch in raw_path for ch in "\x00\n\r"):
+        return False
+    expanded = Path(os.path.expanduser(raw_path))
+    if not expanded.is_absolute():
+        return False
+    if _has_symlink_component(expanded):
+        return False
+    lexical = Path(os.path.normpath(str(expanded)))
+    try:
+        resolved = expanded.resolve(strict=False)
+    except OSError:
+        return False
+    blocked_roots = _sensitive_blocked_roots()
+    for candidate in (lexical, resolved):
+        if ".git" in candidate.parts:
+            return False
+        lower_name = candidate.name.lower()
+        if (
+            not lower_name
+            or lower_name.startswith(".env")
+            or lower_name in _SENSITIVE_REQUEST_BASENAMES
+            or lower_name.endswith(_SENSITIVE_FILE_SUFFIXES)
+        ):
+            return False
+        for blocked in blocked_roots:
+            if _path_within(candidate, blocked):
+                return False
+    return True
+
+
+def _is_safe_agent_session_dir(raw_path):
+    """Allow `.` or non-symlink absolute directory paths outside sensitive roots."""
+    if raw_path == ".":
+        return True
+    if not raw_path or not (raw_path.startswith("/") or raw_path.startswith("~/")):
+        return False
+    if any(ch in raw_path for ch in "\x00\n\r"):
+        return False
+    expanded = Path(os.path.expanduser(raw_path))
+    if not expanded.is_absolute():
+        return False
+    if _has_symlink_component(expanded):
+        return False
+    lexical = Path(os.path.normpath(str(expanded)))
+    try:
+        resolved = expanded.resolve(strict=False)
+    except OSError:
+        return False
+    blocked_roots = _sensitive_blocked_roots()
+    for candidate in (lexical, resolved):
+        for blocked in blocked_roots:
+            if _path_within(candidate, blocked):
+                return False
+    return True
+
+
+def _validate_structured_flag_value(kind, value):
     if kind == "request_file":
         return _is_safe_research_request_file(value)
+    if kind == "source_file":
+        return _is_safe_delivery_source_file(value)
+    if kind == "safe_dir":
+        return _is_safe_agent_session_dir(value)
     if kind == "b64":
         return bool(_RESEARCH_JOB_B64_RE.fullmatch(value))
     if kind == "id":
@@ -1436,9 +1775,84 @@ def _validate_research_job_flag_value(kind, value):
         return bool(_RESEARCH_JOB_STATE_RE.fullmatch(value))
     if kind == "posint":
         return bool(_RESEARCH_JOB_POSINT_RE.fullmatch(value))
+    if kind == "posint_large":
+        return bool(_AGENT_SESSION_POSINT_LARGE_RE.fullmatch(value))
+    if kind == "hex64":
+        return bool(_AGENT_SESSION_HEX64_RE.fullmatch(value))
     if kind == "reason":
         return bool(_RESEARCH_JOB_REASON_RE.fullmatch(value))
+    if kind == "drive_prefix":
+        return bool(_AGENT_SESSION_DRIVE_PREFIX_RE.fullmatch(value)) and ".." not in value.split("/")
+    if kind == "dest_path":
+        return (
+            bool(_AGENT_SESSION_DEST_PATH_RE.fullmatch(value))
+            and not value.startswith("/")
+            and ".." not in value.split("/")
+        )
+    if kind == "git_ref":
+        return bool(_AGENT_SESSION_GIT_REF_RE.fullmatch(value)) and ".." not in value
+    if kind == "rel_subpath":
+        return (
+            bool(_AGENT_SESSION_REL_SUBPATH_RE.fullmatch(value))
+            and not value.startswith("/")
+            and ".." not in value.split("/")
+        )
+    if kind == "domain":
+        return bool(_AGENT_SESSION_DOMAIN_RE.fullmatch(value))
+    if kind == "session_mode":
+        return value in _AGENT_SESSION_MODES
+    if kind == "network_profile":
+        return value in _AGENT_SESSION_NET_PROFILES
     return False
+
+
+def _validate_research_job_flag_value(kind, value):
+    return _validate_structured_flag_value(kind, value)
+
+
+def _match_structured_spec(tokens, spec):
+    value_flags = spec["value_flags"]
+    bool_flags = spec["bool_flags"]
+    repeatable_flags = spec.get("repeatable_flags", frozenset())
+    seen = set()
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--" or not tok.startswith("--"):
+            return False
+        if "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag not in value_flags or (flag in seen and flag not in repeatable_flags):
+                return False
+            if not _validate_structured_flag_value(value_flags[flag], val):
+                return False
+            seen.add(flag)
+            i += 1
+            continue
+        if tok in bool_flags:
+            if tok in seen:
+                return False
+            seen.add(tok)
+            i += 1
+            continue
+        if tok in value_flags:
+            if (tok in seen and tok not in repeatable_flags) or i + 1 >= len(tokens):
+                return False
+            val = tokens[i + 1]
+            if not _validate_structured_flag_value(value_flags[tok], val):
+                return False
+            seen.add(tok)
+            i += 2
+            continue
+        return False
+    if not spec["required_flags"].issubset(seen):
+        return False
+    xor_flags = spec["xor_flags"]
+    if xor_flags is not None:
+        present = sum(1 for flag in xor_flags if flag in seen)
+        if present != 1:
+            return False
+    return True
 
 
 def is_safe_research_job_call(command):
@@ -1460,47 +1874,53 @@ def is_safe_research_job_call(command):
     spec = _RESEARCH_JOB_ACTIONS.get(tokens[2])
     if spec is None:
         return False
-    value_flags = spec["value_flags"]
-    bool_flags = spec["bool_flags"]
-    seen = set()
-    i = 3
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok == "--" or not tok.startswith("--"):
-            return False
-        if "=" in tok:
-            flag, val = tok.split("=", 1)
-            if flag not in value_flags or flag in seen:
-                return False
-            if not _validate_research_job_flag_value(value_flags[flag], val):
-                return False
-            seen.add(flag)
-            i += 1
-            continue
-        if tok in bool_flags:
-            if tok in seen:
-                return False
-            seen.add(tok)
-            i += 1
-            continue
-        if tok in value_flags:
-            if tok in seen or i + 1 >= len(tokens):
-                return False
-            val = tokens[i + 1]
-            if not _validate_research_job_flag_value(value_flags[tok], val):
-                return False
-            seen.add(tok)
-            i += 2
-            continue
+    return _match_structured_spec(tokens[3:], spec)
+
+
+def is_safe_agent_session_call(command):
+    """Return True iff ``command`` is an allowlisted structured ``agent-session`` call.
+
+    Admits only:
+    - ``agent-session deliver {request,status,inspect,recover,list} ...``
+    - ``agent-session grant list ...``
+    - ``agent-session readiness ...``
+    - ``agent-session coordination probe ...``
+
+    Host-admin verbs (``deliver submit/adopt/execute``, ``grant register/revoke``,
+    ``admit``, ``launch``, ``task``) and any shell metacharacters, symlinks, or
+    sensitive paths are strictly rejected.
+    """
+    if not isinstance(command, str) or not command.strip():
         return False
-    if not spec["required_flags"].issubset(seen):
+    if any(ch in _RESEARCH_JOB_FORBIDDEN_CHARS for ch in command):
         return False
-    xor_flags = spec["xor_flags"]
-    if xor_flags is not None:
-        present = sum(1 for flag in xor_flags if flag in seen)
-        if present != 1:
+    try:
+        tokens = shlex.split(command, comments=False)
+    except ValueError:
+        return False
+    if len(tokens) < 2:
+        return False
+    if not _is_trusted_user_exe(tokens[0], "agent-session"):
+        return False
+    verb = tokens[1]
+    if verb == "readiness":
+        return _match_structured_spec(tokens[2:], _AGENT_SESSION_READINESS_SPEC)
+    if verb == "grant":
+        if len(tokens) < 3 or tokens[2] != "list":
             return False
-    return True
+        return _match_structured_spec(tokens[3:], _AGENT_SESSION_GRANT_LIST_SPEC)
+    if verb == "coordination":
+        if len(tokens) < 3 or tokens[2] != "probe":
+            return False
+        return _match_structured_spec(tokens[3:], _AGENT_SESSION_COORD_PROBE_SPEC)
+    if verb == "deliver":
+        if len(tokens) < 3:
+            return False
+        spec = _AGENT_SESSION_DELIVER_ACTIONS.get(tokens[2])
+        if spec is None:
+            return False
+        return _match_structured_spec(tokens[3:], spec)
+    return False
 
 
 def _expand_simple_vars(text, env_vars):
@@ -1774,8 +2194,20 @@ def _canonical_write_refusal_message(tool, target_root):
     return (
         f"Controller canonical guard refused: direct {tool} into protected canonical "
         f"checkout '{target_root}' is forbidden. For repository edits, acquire a linked "
-        f"worktree via `worktree-controller acquire`; for off-repo research outputs, "
-        f"use the host `research-workspace` / `research-workspace job` entry instead."
+        f"worktree via `worktree-controller acquire --help` (`worktree-controller status --json` "
+        f"to inspect). For off-repo research jobs or Drive delivery, use "
+        f"`research-workspace job list`, `agent-session grant list`, `agent-session deliver list`, "
+        f"or `agent-session deliver request --help` (registering new Drive grants or research "
+        f"policies requires a trusted host terminal)."
+    )
+
+
+def _canonical_host_dir_refusal_message(host_dir):
+    return (
+        f"Controller canonical guard refused: modifying trusted host directory '{host_dir}' "
+        f"from protected canonical checkout is forbidden. Host binary, hook, or config updates "
+        f"require a trusted host terminal; inspect status with "
+        f"`worktree-controller status --json` or `agent-session readiness`."
     )
 
 
@@ -1783,17 +2215,22 @@ def _canonical_shell_refusal_message(canonical_root):
     return (
         f"Controller canonical guard refused: non-readonly shell command touches "
         f"protected canonical checkout '{canonical_root}'. For repository edits, "
-        f"acquire a linked worktree via `worktree-controller acquire`. For pure "
-        f"read-only research or off-repo Drive delivery, do not acquire a business "
-        f"worktree—use the host `research-workspace` / `research-workspace job` entry "
-        f"(direct `rclone` stays blocked in canonical guard by design)."
+        f"acquire a linked worktree via `worktree-controller acquire --help` and execute "
+        f"inside it via `worktree-session --help`. For pure read-only research or off-repo "
+        f"Drive delivery, do not acquire a business worktree—use `research-workspace job list` "
+        f"(or `research-workspace job --help`), `agent-session grant list`, "
+        f"`agent-session deliver list`, `agent-session deliver request --help`, or "
+        f"`agent-session readiness` (direct rclone stays blocked in canonical guard by design; "
+        f"registering new grants/policies or ungoverned host execution requires a trusted host terminal)."
     )
 
 
 def _format_refusal(stdout):
     base = (
-        "Controller entitlement check refused; leave with a Bash call of only "
-        "`cd <directory outside this checkout>`, or use worktree-session for a governed Terminal"
+        "Controller entitlement check refused; inspect with `worktree-controller status --json`, "
+        "leave with a Bash call of only `cd <directory outside this checkout>`, or inspect "
+        "`worktree-session --help` to run inside a leased worktree (acquiring or binding a new "
+        "host session requires a trusted host terminal)"
     )
     try:
         decision = json.loads(stdout).get("decision", {})
@@ -1904,10 +2341,7 @@ def hook(event, client_id="claude"):
                         if _path_within(lexical_target, host_dir) or _path_within(
                             resolved_target, host_dir
                         ):
-                            raise ValueError(
-                                f"Controller canonical guard refused: modifying trusted host "
-                                f"directory '{host_dir}' from protected canonical checkout is forbidden."
-                            )
+                            raise ValueError(_canonical_host_dir_refusal_message(host_dir))
                 classified.append((raw_target, target_path, kind, target_root))
             if hosted:
                 for raw_target, target_path, _kind, _target_root in classified:
@@ -1974,6 +2408,7 @@ def hook(event, client_id="claude"):
                 if isinstance(command, str) and (
                     is_strict_readonly_bash(command, shell_cwd)
                     or is_safe_research_job_call(command)
+                    or is_safe_agent_session_call(command)
                 ):
                     return _finish_pretool_allow(client_id)
                 canonical_roots, linked_roots, uncertain = collect_bash_governed_targets(
@@ -2013,6 +2448,7 @@ def hook(event, client_id="claude"):
                 and (
                     is_strict_readonly_bash(command, shell_cwd)
                     or is_safe_research_job_call(command)
+                    or is_safe_agent_session_call(command)
                 )
             ):
                 canonical_roots, linked_roots, _uncertain = collect_bash_governed_targets(

@@ -867,6 +867,44 @@ def _scoped_file_command(
     return 0
 
 
+def _is_protected_canonical_path(candidate: Path) -> bool:
+    """Return True iff ``candidate`` lies inside a protected canonical checkout."""
+    from .policy import load_policy
+
+    target = governed_target(candidate, load_metadata=False)
+    if target is None:
+        return False
+    repo, root = target
+    if repo != root:
+        return False
+    try:
+        return bool(load_policy(repo).canonical_protected)
+    except ControllerError:
+        return True
+
+
+def _is_managed_linked_projection(projected: dict[str, Any] | None) -> bool:
+    """Return True iff ``projected`` proves an ACTIVE Controller-managed linked worktree."""
+    if not isinstance(projected, dict) or projected.get("code") != "WRITER_SESSION_DESCRIBED":
+        return False
+    repo_path = projected.get("repository_path")
+    wt_path = projected.get("worktree_path")
+    if (
+        not isinstance(repo_path, str)
+        or not repo_path
+        or not isinstance(wt_path, str)
+        or not wt_path
+        or not projected.get("allocation_id")
+    ):
+        return False
+    if Path(repo_path).resolve(strict=False) == Path(wt_path).resolve(strict=False):
+        return False
+    return projected.get("lifecycle") == "ACTIVE" and (
+        projected.get("writer_requirement") == "REQUIRED"
+        or projected.get("role") in {"integration", "verification"}
+    )
+
+
 def run_main(argv: list[str] | None = None) -> int:
     """Run any executable under the same explicit writer contract.
 
@@ -899,22 +937,11 @@ def run_main(argv: list[str] | None = None) -> int:
         parser.error(str(exc))
     path = parsed.path.expanduser().resolve()
     try:
-        if parsed.sandbox is not None:
-            from .policy import load_policy
-
-            sandbox_target = governed_target(path, load_metadata=False)
-            if sandbox_target is not None:
-                sandbox_repo, sandbox_root = sandbox_target
-                if sandbox_repo == sandbox_root:
-                    try:
-                        canonical_protected = load_policy(sandbox_repo).canonical_protected
-                    except ControllerError:
-                        canonical_protected = True
-                    if canonical_protected:
-                        raise ControllerError(
-                            "BLOCK_CANONICAL",
-                            "sandboxed worktree-session cannot bind protected canonical checkout read-write",
-                        )
+        if _is_protected_canonical_path(path):
+            raise ControllerError(
+                "BLOCK_CANONICAL",
+                "worktree-session cannot execute against a protected canonical checkout",
+            )
         launch_command = (command if parsed.sandbox == "scoped-file" else
                           _sandbox_command(command, sandbox=parsed.sandbox, worktree_path=path, common_dir=None))
     except (ControllerError, OSError) as exc:
@@ -934,6 +961,19 @@ def run_main(argv: list[str] | None = None) -> int:
         if projected.get("admission") == "REFUSED":
             print(json.dumps(projected, sort_keys=True), file=sys.stderr)
             return 2
+        if not _is_managed_linked_projection(projected):
+            try:
+                caller_in_protected_canonical = _is_protected_canonical_path(Path.cwd())
+            except (ControllerError, OSError):
+                caller_in_protected_canonical = True
+            if caller_in_protected_canonical:
+                print(
+                    "REFUSED: worktree-session host execution from a protected canonical "
+                    "checkout is forbidden; target a Controller-managed linked worktree or "
+                    "run from an ungoverned host directory",
+                    file=sys.stderr,
+                )
+                return 2
         execution = "managed" if projected.get("writer_requirement") == "REQUIRED" else "host"
 
     def reserve_execution(*, cancel: bool = False) -> dict[str, Any]:

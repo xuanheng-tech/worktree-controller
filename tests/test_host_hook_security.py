@@ -48,6 +48,12 @@ with open({str(log_file)!r}, "a", encoding="utf-8") as fh:
 allowed = set({allow_json})
 if args[:2] == ["writer-session", "describe"]:
     path = args[2]
+    if len(args) == 3:
+        sys.path.insert(0, {str(wc_src / "src")!r})
+        from worktree_controller.writer_session import describe
+        decision = describe(Path(path))
+        print(json.dumps({{"decision": decision}}))
+        raise SystemExit(0 if decision.get("code") != "PATH_UNAVAILABLE" else 2)
     print(json.dumps({{"decision": {{"code": "WRITER_SESSION_DESCRIBED", "repository_path": path}}}}))
     raise SystemExit(0)
 if args[:2] == ["writer-session", "check"]:
@@ -69,6 +75,9 @@ raise SystemExit(0)
         encoding="utf-8",
     )
     wc_stub.chmod(0o755)
+    ws_stub = local_bin / "worktree-session"
+    ws_stub.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n", encoding="utf-8")
+    ws_stub.chmod(0o755)
 
     end_payload = (
         {
@@ -134,6 +143,7 @@ def _invoke_hook(
         entry.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CONTROLLER_WRITER_")}
     env["HOME"] = str(fake_home)
+    env["PATH"] = f"{fake_home / '.local/bin'}:{env.get('PATH', '')}"
     if extra_env:
         env.update(extra_env)
     stdin_text = payload if isinstance(payload, str) else json.dumps(payload)

@@ -239,6 +239,20 @@ def execution_memory(row: dict[str, Any]) -> int:
         return 0
 
 
+def _execution_scope_tuple(request: dict[str, Any]) -> tuple[Any, ...]:
+    """Stable identity tuple for matching prior execution rows in one session scope."""
+    return (
+        request.get("repository_id"),
+        request.get("allocation_id"),
+        request.get("target_path"),
+        request.get("owner"),
+        request.get("client_id"),
+        request.get("session_id"),
+        request.get("run_id"),
+        request.get("process_key"),
+    )
+
+
 def execution_request(repository: RepositoryInventory | None, repository_id: str, allocation_id: str | None,
                       target: Path, *, client_id: str, session_id: str | None, run_id: str | None,
                       memory_bytes: int = DEFAULT_EXECUTION_MEMORY, process_key: str | None = None) -> dict[str, Any]:
@@ -318,11 +332,19 @@ def _admit_execution_once(repository_path: Path, *, target: Path, owner: str, cl
             decision = AdmissionLedger().cancel_execution(request)
         else:
             ledger = AdmissionLedger()
-            reserved = any(key != fingerprint(request) and row["state"] in {"RESERVED", "ALLOCATED", "ATTENTION_REQUIRED"}
+            scope = _execution_scope_tuple(request)
+            reserved = any(
+                row["state"] in {"RESERVED", "ALLOCATED", "ATTENTION_REQUIRED"}
                 and row["request"].get("kind") == "execution"
                 and (row["request"]["repository_id"], row["request"].get("allocation_id"))
                     == (snapshot.repository_id, record.allocation_id)
-                for key, row in ledger.read()["requests"].items())
+                and not (
+                    row["state"] == "RESERVED"
+                    and _execution_scope_tuple(row["request"]) == scope
+                    and row["request"].get("memory_bytes") == request.get("memory_bytes")
+                )
+                for row in ledger.read()["requests"].values()
+            )
             # The repository lock serializes this allocation's reservation and
             # writer grant. Two launch barriers must not both become admissible.
             occupied = bool(record.external_bindings) or (lease is not None and
@@ -357,6 +379,8 @@ def bind_execution(repository_id: str, allocation_id: str, holder: WriterHolder,
                     != (holder.client_id, holder.session_id, holder.run_id)):
                 continue
             if request.get("process_key") not in {None, f"{holder.boot_id}:{holder.pid}:{holder.start_ticks}"}:
+                continue
+            if row["state"] == "RELEASED":
                 continue
             matched = True
             if row["state"] not in {"RESERVED", "ALLOCATED"} or row.get("lease_id") not in {None, lease_id}:
@@ -474,11 +498,18 @@ class AdmissionLedger:
         with self.locked():
             state = self.read()
             cancelled = []
-            for key, row in state["requests"].items():
-                previous = row["request"]
-                if (previous.get("kind") != "execution" or any(previous.get(name) != request.get(name)
-                    for name in ("repository_id", "allocation_id", "owner", "client_id", "session_id", "run_id", "process_key"))):
-                    continue
+            matching = [
+                (key, row)
+                for key, row in state["requests"].items()
+                if row["request"].get("kind") == "execution"
+                and all(
+                    row["request"].get(name) == request.get(name)
+                    for name in ("repository_id", "allocation_id", "owner", "client_id", "session_id", "run_id", "process_key")
+                )
+            ]
+            active = [(key, row) for key, row in matching if row["state"] != "RELEASED"]
+            targets = active if active else matching
+            for key, row in targets:
                 if row.get("holder") is not None or row["state"] not in {"WAITING", "RESERVED", "CANCELLED"}:
                     raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "an attempted execution cannot be cancelled as no-action")
                 cancelled.append(key)
@@ -555,6 +586,69 @@ class AdmissionLedger:
         # Read-only advisory snapshot. Only reserve() grants an atomic budget.
         return self._decision(self.read(), requests)
 
+    def _resolve_execution_request(self, state: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
+        """Distinguish idempotent replay, cleanly completed runs, new runs, and recovery states."""
+        if request.get("kind") != "execution":
+            return request
+        scope = _execution_scope_tuple(request)
+        matching = sorted(
+            (
+                (key, row)
+                for key, row in state["requests"].items()
+                if row["request"].get("kind") == "execution"
+                and _execution_scope_tuple(row["request"]) == scope
+            ),
+            key=lambda item: (
+                int(item[1]["request"].get("execution_sequence", 1)),
+                int(item[1].get("created_at_ns", 0)),
+                item[0],
+            ),
+        )
+        if not matching:
+            return request
+        for _row_key, row in matching:
+            if row["state"] == "ALLOCATED":
+                if (
+                    row["request"].get("memory_bytes") == request.get("memory_bytes")
+                    and row["request"].get("path_identity") == request.get("path_identity")
+                ):
+                    raise ControllerError(
+                        "ADMISSION_RECOVERY_REQUIRED",
+                        "execution already bound; query the original Run instead of launching",
+                    )
+                return request
+        if any(row["state"] == "ATTENTION_REQUIRED" for _, row in matching):
+            raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "request requires formal reconciliation")
+        active = [(key, row) for key, row in matching if row["state"] in {"WAITING", "RESERVED"}]
+        if active:
+            _active_key, active_row = active[-1]
+            if (
+                active_row["request"].get("memory_bytes") == request.get("memory_bytes")
+                and active_row["request"].get("path_identity") == request.get("path_identity")
+            ):
+                return dict(active_row["request"])
+            return request
+        _last_key, last_row = matching[-1]
+        if last_row["state"] == "CANCELLED":
+            raise ControllerError(
+                "ADMISSION_RECOVERY_REQUIRED",
+                "cancelled execution request cannot be replayed; pass a fresh --run-id for a new run",
+            )
+        if last_row["state"] == "RELEASED":
+            if request.get("run_id") is not None:
+                raise ControllerError(
+                    "EXECUTION_RUN_ALREADY_RELEASED",
+                    f"execution run {request['run_id']!r} already completed and released cleanly; "
+                    "pass a fresh --run-id to start a new run",
+                )
+            if last_row.get("holder") is None:
+                raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "request requires formal reconciliation")
+            next_seq = max(int(row["request"].get("execution_sequence", 1)) for _, row in matching) + 1
+            resolved = dict(request)
+            resolved["execution_sequence"] = next_seq
+            return resolved
+        raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "request requires formal reconciliation")
+
     def reserve(self, requests: list[dict[str, Any]], *, blockers: tuple[str, ...] = (),
                 integration_sources: tuple[str, ...] = ()) -> dict[str, Any]:
         keys = [fingerprint(request) for request in requests]
@@ -562,15 +656,16 @@ class AdmissionLedger:
             raise ControllerError("INVALID_REQUEST", "resource requests must be nonempty and unique")
         with self.locked():
             state = self.read()
-            if any(request.get("kind") == "execution" and
-                   state["requests"].get(fingerprint(request), {}).get("state") == "ALLOCATED" for request in requests):
-                raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "execution already bound; query the original Run instead of launching")
-            decision = self._decision(state, requests)
+            resolved_requests = [self._resolve_execution_request(state, request) for request in requests]
+            resolved_keys = [fingerprint(request) for request in resolved_requests]
+            if len(set(resolved_keys)) != len(resolved_keys):
+                raise ControllerError("INVALID_REQUEST", "resource requests must be nonempty and unique")
+            decision = self._decision(state, resolved_requests)
             if blockers:
                 decision.update(code="RESOURCE_WAIT", blockers=sorted(set(decision["blockers"]) | set(blockers)))
             state["pressure_high"] = decision["pressure_high"]
             now = time.time_ns()
-            for request in requests:
+            for request in resolved_requests:
                 key = fingerprint(request)
                 for previous_key, previous in state["requests"].items():
                     old = previous["request"]
@@ -606,8 +701,8 @@ class AdmissionLedger:
                 if existing and existing["state"] in {"RESERVED", "ALLOCATED"}:
                     continue
                 row = existing or {"request": request, "created_at_ns": now, "history": []}
-                if len(requests) > 1:
-                    row["group"] = sorted(keys)
+                if len(resolved_requests) > 1:
+                    row["group"] = sorted(resolved_keys)
                 next_state = "WAITING" if decision["blockers"] else "RESERVED"
                 if row.get("state") != next_state:
                     row["history"].append({"state": next_state, "at_ns": now})
@@ -618,7 +713,7 @@ class AdmissionLedger:
             state["creation_rate"] = {"tokens": rate["tokens"] - (rate["requested"] if not decision["blockers"] else 0),
                                       "at_ns": now}
             self._save(state)
-            return {**decision, "request_ids": [fingerprint(request) for request in requests]}
+            return {**decision, "request_ids": resolved_keys}
 
     def bind(self, request: dict[str, Any], *, transaction_id: str, allocation_id: str) -> None:
         with self.locked():
@@ -1703,17 +1798,38 @@ def host_execution(action: str, *, target: Path | None = None, request_id: str |
         with ledger.locked():
             state = ledger.read()
             if request_id is None and action == "cancel" and session_id and target is not None:
-                matches = [(key, value) for key, value in state["requests"].items()
-                    if value["request"].get("kind") == "execution" and value["request"].get("allocation_id") is None
-                    and all(value["request"].get(name) == expected for name, expected in
-                            (("owner", os.getuid()), ("client_id", client_id), ("session_id", session_id), ("run_id", run_id)))]
+                resolved_target = str(target.resolve())
+                matches = sorted(
+                    (
+                        (key, value)
+                        for key, value in state["requests"].items()
+                        if value["request"].get("kind") == "execution"
+                        and value["request"].get("allocation_id") is None
+                        and all(
+                            value["request"].get(name) == expected
+                            for name, expected in (
+                                ("owner", os.getuid()),
+                                ("client_id", client_id),
+                                ("session_id", session_id),
+                                ("run_id", run_id),
+                            )
+                        )
+                    ),
+                    key=lambda item: (
+                        int(item[1]["request"].get("execution_sequence", 1)),
+                        int(item[1].get("created_at_ns", 0)),
+                        item[0],
+                    ),
+                )
                 if not matches:
                     payload = envelope("host-execution")
                     payload["decision"] = {"code": "HOST_EXECUTION_CLEARED", "request_ids": [], "task_completed": False}
                     return payload
-                if len(matches) != 1 or matches[0][1]["request"]["target_path"] != str(target.resolve()):
+                active_matches = [(key, value) for key, value in matches if value["state"] != "RELEASED"]
+                selected = active_matches if active_matches else [matches[-1]]
+                if len(selected) != 1 or selected[0][1]["request"]["target_path"] != resolved_target:
                     raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "host cancellation identity changed")
-                request_id = matches[0][0]
+                request_id = selected[0][0]
             row = state["requests"].get(request_id)
             if (row is None or row["request"].get("kind") != "execution"
                     or row["request"].get("allocation_id") is not None or row["request"]["owner"] != os.getuid()):
