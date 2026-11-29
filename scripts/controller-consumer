@@ -290,8 +290,8 @@ _AGENT_SESSION_DELIVER_ACTIONS = {
             "--request-file": "request_file",
             "--request-b64": "b64",
             "--drive-grant-id": "id",
-            "--drive-grant-prefix": "drive_prefix",
-            "--drive-folder-id": "id",
+            "--subpath": "utf8_subpath",
+            "--target-name": "utf8_name",
             "--destination": "dest_path",
             "--task-id": "id",
             "--session-id": "id",
@@ -299,7 +299,7 @@ _AGENT_SESSION_DELIVER_ACTIONS = {
             "--client": "id",
             "--delivery-id": "id",
             "--idempotency-key": "idem",
-            "--note": "reason",
+            "--note": "utf8_reason",
             "--expected-sha256": "hex64",
             "--expected-bytes": "posint_large",
         },
@@ -324,7 +324,7 @@ _AGENT_SESSION_DELIVER_ACTIONS = {
     },
     "recover": {
         "value_flags": {"--delivery-id": "id", "--request-id": "id"},
-        "bool_flags": frozenset({"--json", "--dry-run"}),
+        "bool_flags": frozenset({"--json", "--dry-run", "--execute"}),
         "repeatable_flags": frozenset(),
         "required_flags": frozenset(),
         "xor_flags": ("--delivery-id", "--request-id"),
@@ -1781,6 +1781,32 @@ def _validate_structured_flag_value(kind, value):
         return bool(_AGENT_SESSION_HEX64_RE.fullmatch(value))
     if kind == "reason":
         return bool(_RESEARCH_JOB_REASON_RE.fullmatch(value))
+    if kind == "utf8_reason":
+        return (
+            bool(value)
+            and len(value) <= 256
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+        )
+    if kind == "utf8_subpath":
+        if (
+            not value
+            or len(value.encode("utf-8")) > 256
+            or value.startswith("/")
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+        ):
+            return False
+        segs = [s for s in value.strip("/").split("/") if s]
+        return bool(segs) and all(s not in {".", "..", ".git"} and not s.startswith("-") for s in segs)
+    if kind == "utf8_name":
+        return (
+            bool(value)
+            and "/" not in value
+            and "\\" not in value
+            and value not in {".", "..", ".git"}
+            and not value.startswith("-")
+            and len(value.encode("utf-8")) <= 255
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+        )
     if kind == "drive_prefix":
         return bool(_AGENT_SESSION_DRIVE_PREFIX_RE.fullmatch(value)) and ".." not in value.split("/")
     if kind == "dest_path":

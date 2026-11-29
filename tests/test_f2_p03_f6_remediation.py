@@ -308,13 +308,13 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
 
         allowed_commands = [
             f"agent-session deliver request --source-file {safe_report} --drive-grant-id qp-inbox --destination 2026-11-29/report.md --json",
-            f"~/bin/agent-session deliver request --source {safe_report} --drive-grant-prefix gdrive:QP/Research-Inbox --dry-run --json",
+            f"~/bin/agent-session deliver request --source {safe_report} --drive-grant-id qp-inbox --subpath 2026-11-29 --target-name 研报-2026-11-29.md --dry-run --json",
             f"agent-session deliver request --request-file {safe_req} --execute --json",
             "agent-session deliver request --request-b64 eyJ0YXNrIjogInQxIn0= --json",
             "agent-session deliver status --delivery-id dlv-20261129-01 --json",
             "agent-session deliver status --request-id req-20261129-01 --verbose",
             "agent-session deliver inspect --delivery-id dlv-20261129-01 --json",
-            "agent-session deliver recover --delivery-id dlv-20261129-01 --dry-run --json",
+            "agent-session deliver recover --delivery-id dlv-20261129-01 --execute --json",
             "agent-session deliver list",
             "agent-session deliver list --state VERIFIED_DELIVERED --limit 10 --json",
             "agent-session grant list",
@@ -368,6 +368,8 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
             "./agent-session grant list",
             # Missing/conflicting xor flags, duplicate/unknown flags, passthrough
             "agent-session deliver request --json",
+            f"agent-session deliver request --source {safe_report} --drive-grant-prefix gdrive:QP/Research-Inbox",
+            f"agent-session deliver request --source {safe_report} --drive-folder-id 1234567890",
             f"agent-session deliver request --source-file {safe_report} --request-b64 e30=",
             "agent-session deliver status --json",
             "agent-session deliver status --delivery-id a --request-id b",
