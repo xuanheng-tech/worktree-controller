@@ -1549,6 +1549,15 @@ Interrupted preparation can be retried with the same arguments; an existing bran
 only when the immutable preparation proves this exact creation attempt and its OID still matches.
 These receipts use the existing completion-receipts storage, without changing its layout.
 
+When a non-fast-forward claim needs a merge commit, Git uses the repository's configured
+integration identity. Caller-supplied Git author and committer fields do not select the actor.
+A repository administrator can select the existing host operator Git identity by setting
+`worktreecontroller.integrationIdentity = host-user` in the repository-local Git configuration.
+Controller then reads only the literal `user.name` and `user.email` from the effective OS user's
+`~/.gitconfig`, with includes disabled. Other Git commands keep global and system configuration
+disabled. A missing or ambiguous identity fails before the candidate is prepared. The merge
+commit records the source in the `Integration-Identity-Source` trailer. Claim, lease, validation and publication each retain their existing authorization rules.
+
 An integration intent freezes task/authority, durable queue order, source allocation/branch,
 handoff/Finalizer/Snapshot, path-scope digest, base main, candidate attempt/OID, and exact prepared
 receipt. Queue entries consume no checkout. Non-overlapping intents may use up to the policy

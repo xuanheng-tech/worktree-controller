@@ -197,6 +197,56 @@ def _publish(
     )
 
 
+@pytest.mark.parametrize("profile", ["local", "host-user", "missing", "incomplete", "bad-encoding", "missing-user"])
+def test_claim_uses_operator_identity_for_diverged_handoff(monkeypatch, profile) -> None:
+    from worktree_controller import git_backend
+
+    with GitRepository(linked=0) as repository:
+        adopt_canonical(repository)
+        _configure_remote(repository)
+        _, allocation, source_head = _source(
+            repository, task="identity-source", relative_path="source.txt", content="source\n"
+        )
+        (repository.repo / "main.txt").write_text("main\n", encoding="utf-8")
+        git(repository.repo, "add", "main.txt")
+        git(repository.repo, "commit", "-m", "separate main change")
+        git(repository.repo, "push", "origin", "main")
+        main_head = git(repository.repo, "rev-parse", "HEAD")
+        queued = _enqueue(repository, task="identity-merge", source_allocation=allocation)["decision"]
+        config = repository.root / "operator.gitconfig"
+        if profile == "missing-user":
+            def missing_user(_uid):
+                raise KeyError(_uid)
+            monkeypatch.setattr(git_backend.pwd, "getpwuid", missing_user)
+        else:
+            monkeypatch.setattr(git_backend, "_host_identity_file", lambda: config)
+        for kind in ("AUTHOR", "COMMITTER"):
+            monkeypatch.setenv(f"GIT_{kind}_NAME", "Fixture caller")
+            monkeypatch.setenv(f"GIT_{kind}_EMAIL", "caller@example.invalid")
+        if profile == "local":
+            expected = git(repository.repo, "config", "--local", "user.email")
+        else:
+            git(repository.repo, "config", "--unset", "user.name")
+            git(repository.repo, "config", "--unset", "user.email")
+            expected = "fixture-integrator@example.invalid"
+            if profile != "missing":
+                git(repository.repo, "config", "worktreecontroller.integrationIdentity", "host-user")
+                git(repository.repo, "config", "--file", str(config), "user.name", "Fixture integrator")
+                if profile != "incomplete":
+                    git(repository.repo, "config", "--file", str(config), "user.email", expected)
+        if profile == "bad-encoding":
+            config.write_bytes(config.read_bytes().replace(b"Fixture integrator", b"Fixture \xff"))
+        if profile in {"missing", "incomplete", "missing-user", "bad-encoding"}:
+            with pytest.raises(ControllerError) as error:
+                _claim(repository, task="identity-merge", intent_id=queued["intent_id"])
+            assert error.value.code == "INTEGRATION_IDENTITY_UNAVAILABLE"
+            return
+        candidate, _ = _claim(repository, task="identity-merge", intent_id=queued["intent_id"])
+        assert git(candidate, "show", "-s", "--format=%P", "HEAD") == f"{main_head} {source_head}"
+        assert git(candidate, "show", "-s", "--format=%ae %ce", "HEAD") == f"{expected} {expected}"
+        assert f"Integration-Identity-Source: {profile}" in git(candidate, "log", "-1", "--format=%B")
+
+
 @pytest.mark.parametrize("crash_after_intent", [False, True])
 def test_claim_recovers_after_candidate_record_precedes_intent(
     monkeypatch, crash_after_intent

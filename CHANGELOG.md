@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.36.10
+
+- Bind divergent integration commits to the configured repository or operator identity and record its source.
+- Restore public dependency pins and align the locked project version with the release.
+
 ## 1.36.6
 
 - **Host write-fence hardening (`scripts/controller-consumer`, `scripts/install-controller-consumers`)**:

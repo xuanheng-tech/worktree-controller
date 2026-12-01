@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import pwd
 import re
 import stat
 import subprocess
@@ -83,6 +84,7 @@ def _git(
     check: bool = True,
     readonly: bool = True,
     timeout: float = GIT_COMMAND_TIMEOUT_SECONDS,
+    integration_actor: tuple[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     environment = git_environment()
     environment["GIT_TERMINAL_PROMPT"] = "0"
@@ -98,6 +100,14 @@ def _git(
     command = ["git"]
     if readonly:
         command.append("--no-optional-locks")
+    if arguments[:1] == ("commit-tree",):
+        command.extend(("-c", "user.useConfigOnly=true"))
+        for role in ("AUTHOR", "COMMITTER"):
+            for field in ("NAME", "EMAIL"):
+                environment.pop(f"GIT_{role}_{field}", None)
+            if integration_actor is not None:
+                environment[f"GIT_{role}_NAME"], environment[f"GIT_{role}_EMAIL"] = integration_actor
+        environment.pop("EMAIL", None)
     command.extend(
         (
             "-c",
@@ -612,6 +622,44 @@ def commits_with_parents(repo: Path, base: str, head: str) -> tuple[tuple[str, .
     return tuple(commits)
 
 
+def _host_identity_file() -> Path:
+    try:
+        return Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".gitconfig"
+    except KeyError:
+        raise ControllerError("INTEGRATION_IDENTITY_UNAVAILABLE",
+                              "effective OS user has no host profile") from None
+
+
+def _host_integration_actor(repo: Path) -> tuple[str, str] | None:
+    selector = _git(repo, "config", "--local", "--no-includes", "--get-all",
+                    "worktreecontroller.integrationIdentity", check=False)
+    if selector.returncode == 1 and not selector.stdout:
+        return None
+    if selector.returncode != 0 or selector.stdout != b"host-user\n":
+        raise ControllerError("INTEGRATION_IDENTITY_UNAVAILABLE",
+                              "integration identity source must be a single host-user setting")
+    config = _host_identity_file()
+    result = _git(repo, "config", "--file", os.fspath(config), "--no-includes", "--null",
+                  "--get-regexp", r"^user\.(name|email)$", check=False)
+    fields: dict[str, str] = {}
+    try:
+        entries = result.stdout.decode("utf-8").split("\0")
+    except UnicodeDecodeError:
+        raise ControllerError("INTEGRATION_IDENTITY_UNAVAILABLE",
+                              "host Git identity is not valid UTF-8") from None
+    for entry in entries:
+        if not entry:
+            continue
+        key, _, value = entry.partition("\n")
+        if key in fields or not value.strip() or any(ch in value for ch in "\n\r<>"):
+            raise ControllerError("INTEGRATION_IDENTITY_UNAVAILABLE", "ambiguous host Git identity")
+        fields[key] = value
+    if result.returncode or fields.keys() != {"user.name", "user.email"}:
+        raise ControllerError("INTEGRATION_IDENTITY_UNAVAILABLE",
+                              "host-user requires explicit user.name and user.email in the operator Git profile")
+    return fields["user.name"], fields["user.email"]
+
+
 def build_integration_candidate(
     repo: Path,
     base: str,
@@ -652,6 +700,8 @@ def build_integration_candidate(
         tree = lines[0].strip() if lines else ""
         if len(tree) != 40 or any(character not in "0123456789abcdef" for character in tree):
             raise ControllerError("GIT_PARSE_ERROR", "git merge-tree returned an invalid tree")
+        actor = _host_integration_actor(repo)
+        identity_source = "local" if actor is None else "host-user"
         commit = _git(
             repo,
             "commit-tree",
@@ -661,11 +711,15 @@ def build_integration_candidate(
             "-p",
             source,
             "-m",
-            f"Integrate frozen handoff for {task_key}",
+            f"Integrate frozen handoff for {task_key}\n\nIntegration-Identity-Source: {identity_source}",
+            integration_actor=actor,
             check=False,
             readonly=False,
         )
         if commit.returncode != 0:
+            if b"identity unknown" in commit.stderr or b"no email was given" in commit.stderr or b"empty ident name" in commit.stderr:
+                raise ControllerError("INTEGRATION_IDENTITY_UNAVAILABLE",
+                                      "configure a repository integration identity or select the operator host-user profile")
             raise ControllerError("GIT_ERROR", "git commit-tree failed for integration candidate")
         candidate = commit.stdout.decode("ascii", "strict").strip()
         candidate = resolve_commit(repo, candidate)
