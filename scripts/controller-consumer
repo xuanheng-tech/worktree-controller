@@ -431,8 +431,10 @@ def _scan_ancestors_for_governance(candidate):
     existing = next((p for p in (candidate, *candidate.parents) if _present(p)), None)
     if existing is None or existing == Path("/"):
         return "uncertain", None, True
+    # os.path.isdir, not Path.is_dir: on Python 3.12 the latter raises for
+    # ENAMETOOLONG/EACCES, and command text that merely contains "/" reaches here.
     for parent in (candidate, *candidate.parents):
-        if not parent.is_dir():
+        if not os.path.isdir(parent):
             continue
         git_entry = parent / ".git"
         if not _present(git_entry):
@@ -444,9 +446,9 @@ def _scan_ancestors_for_governance(candidate):
         except OSError:
             return "uncertain", None, True
         if os.path.isdir(git_entry) and not os.path.islink(git_entry):
-            if _present(parent / ".agents" / "worktree-policy.toml") or (
+            if _present(parent / ".agents" / "worktree-policy.toml") or os.path.isdir(
                 git_entry / "worktree-controller"
-            ).is_dir():
+            ):
                 return "canonical", parent, _canonical_protected(parent)
             return "outside", None, False
         if os.path.isfile(git_entry) and not os.path.islink(git_entry):
@@ -469,9 +471,9 @@ def _scan_ancestors_for_governance(candidate):
                 if not rel or len(rel) > _GITDIR_LIMIT:
                     return "uncertain", None, True
                 common = (admin / rel).resolve(strict=False)
-            if _present(parent / ".agents" / "worktree-policy.toml") or (
+            if _present(parent / ".agents" / "worktree-policy.toml") or os.path.isdir(
                 common / "worktree-controller"
-            ).is_dir():
+            ):
                 return "linked", parent, False
             return "outside", None, False
         if st:
@@ -2081,7 +2083,7 @@ def _extract_patch_targets(details):
     if isinstance(details, str):
         patch_text = details
     elif isinstance(details, dict):
-        for key in ("input", "patch", "patchText", "content"):
+        for key in ("input", "command", "patch", "patchText", "content"):
             val = details.get(key)
             if isinstance(val, str) and val.strip():
                 patch_text = val
@@ -2251,7 +2253,7 @@ def _canonical_shell_refusal_message(canonical_root):
     )
 
 
-def _format_refusal(stdout):
+def _format_refusal(stdout, stderr=""):
     base = (
         "Controller entitlement check refused; inspect with `worktree-controller status --json`, "
         "leave with a Bash call of only `cd <directory outside this checkout>`, or inspect "
@@ -2265,7 +2267,8 @@ def _format_refusal(stdout):
             return f"{base} ({code}: {message[:240]})"
     except (ValueError, AttributeError):
         pass
-    return base
+    detail = " ".join((stderr or "").split())[-240:]
+    return f"{base} (exit detail: {detail})" if detail else base
 
 
 def _run_writer_session(arguments):
@@ -2277,7 +2280,7 @@ def _run_writer_session(arguments):
     )
     if result.returncode:
         # Do not echo hook payloads or issue a permission override.
-        raise ValueError(_format_refusal(result.stdout))
+        raise ValueError(_format_refusal(result.stdout, result.stderr))
 
 
 def _resolve_hook_event(payload, expected, client_id):
