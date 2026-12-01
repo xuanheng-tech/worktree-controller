@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import re
 import subprocess
@@ -483,7 +484,19 @@ def test_p03_every_refusal_guidance_command_is_reachable_in_denied_context(
 def test_f6_host_execution_reusable_after_clean_release_without_mutating_history(
     host, tmp_path: Path  # noqa: F811 - pytest fixture
 ) -> None:
-    counters, ledger, _ = host
+    # Earlier tests may leave a multiprocessing resource tracker in the pytest process.
+    # Exercise settlement from its own childless holder with the same synthetic ledger.
+    holder = multiprocessing.get_context("fork").Process(
+        target=_exercise_f6_clean_release, args=(host, tmp_path)
+    )
+    holder.start()
+    holder.join()
+    assert holder.exitcode == 0
+    holder.close()
+
+
+def _exercise_f6_clean_release(host_fixture, tmp_path: Path) -> None:
+    counters, ledger, _ = host_fixture
     target = tmp_path / "work"
     target.mkdir()
 

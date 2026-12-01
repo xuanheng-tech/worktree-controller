@@ -234,10 +234,10 @@ def _published_integration_receipt(
     record: MetadataRecord,
 ) -> tuple[Any | None, str | None, str | None]:
     """Resolve the exact REMOTE_VERIFIED publication receipt for a PUBLISHED integration checkout."""
-    from .lifecycle import _matching_publication_receipts
+    from .lifecycle import matching_publication_receipts
     from .semantics import effective_intent_state
 
-    matches = _matching_publication_receipts(snapshot, item, record)
+    matches = matching_publication_receipts(snapshot, item, record)
     if len(matches) != 1:
         if not matches:
             return (

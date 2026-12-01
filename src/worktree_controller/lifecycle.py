@@ -7971,7 +7971,7 @@ def _validate_multiple_preservation_cleanup(
         ) from exc
 
 
-def _matching_publication_receipts(
+def matching_publication_receipts(
     snapshot: MetadataSnapshot,
     item: WorktreeGitState,
     record: MetadataRecord,
@@ -8047,7 +8047,7 @@ def _validate_release_core(
             "ACTIVE_OWNER", "release requires an explicit decision from the recorded owner"
         )
     if record.lifecycle == "PUBLISHED" and publication_receipt is None and require_publication_receipt:
-        matches = _matching_publication_receipts(snapshot, item, record)
+        matches = matching_publication_receipts(snapshot, item, record)
         hint = (
             f"pass --publication-receipt-id {matches[0].receipt_id}"
             if len(matches) == 1
