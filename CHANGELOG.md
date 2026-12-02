@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.41.0
+
+- Allow loose release tags under the shell floor, including when existing refs are packed. Recognize quoted multiline arguments in direct governance commands.
+- Recover proven-dead runtime bindings during admission. A replacement execution can wait inside its own allocation.
+- Verify each integration candidate against its stored Snapshot Runner branch review. SHA-256 test receipts require their evidence file.
+- Reserve a bounded publication turn for stale candidates while they refresh and validate. Report the exact recovery command for an expired, remotely published lease.
+
 ## 1.40.0
 
 - **`integration-adopt` transfers an intent whose owning session is gone**. Every intent

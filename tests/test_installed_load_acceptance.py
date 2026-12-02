@@ -39,7 +39,7 @@ def installed():
 def fixture_environment(tmp_path, monkeypatch):
     environment = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ") if key in os.environ}
     for name in ("home", "state", "tmp"):
-        (tmp_path / name).mkdir()
+        (tmp_path / name).mkdir(mode=0o700)
     environment.update(
         HOME=str(tmp_path / "home"), XDG_STATE_HOME=str(tmp_path / "state"),
         TMPDIR=str(tmp_path / "tmp"), PYTHONDONTWRITEBYTECODE="1",

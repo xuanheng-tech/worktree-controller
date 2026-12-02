@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -158,15 +160,14 @@ def _validate(
     *,
     expected_record_version: int = 1,
 ) -> dict[str, Any]:
-    return validate_integration(
-        repository.repo,
-        target=target,
-        expected_record_version=expected_record_version,
-        owner="integration-owner",
-        validation_evidence_id=evidence,
-        tests_receipt_id=f"tests:{evidence}",
-        snapshot_receipt_id=f"snapshot:{evidence}",
-    )
+    digest = hashlib.sha256(git(target, "rev-parse", "HEAD").encode()).hexdigest()
+    review = {"snapshot_id": digest, "status": "complete", "truncated": False, "evidence_gap": False}
+    with patch("worktree_controller.lifecycle.verify_candidate_snapshot", return_value=review):
+        return validate_integration(
+            repository.repo, target=target, expected_record_version=expected_record_version,
+            owner="integration-owner", validation_evidence_id=evidence,
+            tests_receipt_id=f"tests:{evidence}", snapshot_receipt_id=digest,
+        )
 
 
 def _publish(
@@ -579,15 +580,8 @@ def test_stale_main_refreshes_independent_candidate_and_blocks_only_conflict() -
         assert refreshed["decision"]["attempt"] == 2
         assert refreshed["decision"]["validation_evidence_id"] is None
         assert refreshed["decision"]["validated_oid"] is None
-        revalidated = validate_integration(
-            repository.repo,
-            target=claims["b"],
-            expected_record_version=4,
-            owner="integration-owner",
-            validation_evidence_id="validation-b-refresh",
-            tests_receipt_id="tests:validation-b-refresh",
-            snapshot_receipt_id="snapshot:validation-b-refresh",
-        )
+        revalidated = _validate(repository, claims["b"], "validation-b-refresh",
+                                expected_record_version=4)
         assert revalidated["decision"]["state"] == "READY_TO_PUBLISH"
 
         payload = status(repository.repo)
@@ -863,3 +857,67 @@ def test_expired_lease_is_fenced_and_dirty_canonical_is_unchanged() -> None:
             ).stdout,
         }
         assert after == before
+
+def test_displaced_candidate_gets_bounded_turn_and_expired_publication_recovers(monkeypatch, capsys):
+    import json
+    from datetime import datetime, timedelta
+
+    from worktree_controller import cli, lifecycle
+
+    with GitRepository(linked=0, policy_text=POLICY_THREE_CANDIDATES) as repo:
+        adopt_canonical(repo)
+        _configure_remote(repo)
+
+        def prepare(name):
+            _, source, _ = _source(repo, task=name, relative_path=name, content=name)
+            queued = _enqueue(repo, task=f"publish-{name}", source_allocation=source)
+            path, _ = _claim(repo, task=f"candidate-{name}", intent_id=queued["decision"]["intent_id"])
+            _validate(repo, path, name)
+            return path
+
+        oldest = prepare("older")
+        younger = prepare("younger")
+        git(repo.repo, "commit", "--allow-empty", "-m", "advance publication base")
+        git(repo.repo, "push", "origin", "main")
+        owner = "integration-owner"
+        # The younger intent completes its refresh first. Queue order still gives
+        # the older displaced publisher time to validate its own rebuilt candidate.
+        fresh = refresh_integration(repo.repo, target=younger, owner=owner, expected_record_version=2)
+        young_ready = _validate(repo, younger, "young-refresh",
+                                expected_record_version=fresh["decision"]["record_version"])["decision"]
+        stale = acquire_publication_lease(repo.repo, target=oldest, expected_record_version=2, owner=owner)
+        assert stale["decision"]["code"] == "NEEDS_REPREPARE"
+        refreshed = refresh_integration(repo.repo, target=oldest, owner=owner,
+                                        expected_record_version=stale["decision"]["record_version"])
+
+        def try_younger():
+            return acquire_publication_lease(repo.repo, target=younger, owner=owner,
+                                             expected_record_version=young_ready["record_version"])
+
+        with pytest.raises(ControllerError) as waiting:
+            try_younger()
+        assert waiting.value.code == "PUBLICATION_TURN_RESERVED"
+        assert waiting.value.details["intent_id"] == stale["decision"]["intent_id"]
+        now = datetime.fromisoformat(lifecycle.now_iso())
+        with monkeypatch.context() as clock:
+            clock.setattr(lifecycle, "now_iso", lambda: (now + timedelta(hours=1)).isoformat())
+            lease = try_younger()["decision"]
+            aborted = abort_publication_lease(repo.repo, target=younger, owner=owner,
+                                    expected_record_version=lease["record_version"],
+                                    lease_id=lease["lease_id"], run_id=lease["run_id"])
+        ready = _validate(repo, oldest, "refreshed", expected_record_version=refreshed["decision"]["record_version"])
+        leased = acquire_publication_lease(repo.repo, target=oldest, expected_record_version=ready["decision"]["record_version"],
+                                           owner=owner, run_id="recover publication", ttl_seconds=1)["decision"]
+        git(oldest, "push", "origin", "HEAD:main")
+        monkeypatch.setattr(lifecycle, "now_iso", lambda: (now + timedelta(minutes=2)).isoformat())
+        args = ["lease-acquire", "--repo", str(repo.repo), "--path", str(younger), "--owner", owner,
+                "--expected-record-version", str(aborted["decision"]["record_version"]), "--json"]
+        assert cli.main(args) == 2
+        refusal = json.loads(capsys.readouterr().out)
+        assert refusal["errors"][0]["code"] == "PUBLICATION_RECOVERY_REQUIRED"
+        command = refusal["decision"]["recovery_argv"]
+        assert command[:2] == ["worktree-controller", "lease-complete"]
+        assert cli.main(command[1:]) == 0
+        completion = json.loads(capsys.readouterr().out)["decision"]
+        assert completion["receipt_id"] == leased["lease_id"] and completion["code"] == "PUBLICATION_RELEASED"
+        assert MetadataStore(inventory(repo.repo).common_dir).load().publication_lease is None

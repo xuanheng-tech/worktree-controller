@@ -79,7 +79,7 @@ def runtime_binding(value: str) -> tuple[WriterHolder, str | None] | None:
         raise ControllerError("INVALID_RUNTIME_BINDING", "runtime occupancy identity is malformed") from exc
 
 
-def assert_runtime_clear(target: Path, holders: tuple[WriterHolder, ...]) -> None:
+def assert_runtime_clear(target: Path, holders: tuple[WriterHolder, ...], *, admission: bool = False) -> None:
     """Clear this execution's occupancy; allocation release still checks all references."""
     from .environment import _current_process_identity, runtime_authority_evidence
 
@@ -89,6 +89,9 @@ def assert_runtime_clear(target: Path, holders: tuple[WriterHolder, ...]) -> Non
     observed = []
     for reference in evidence["observed_references"]:
         process = _current_process_identity(Path("/proc") / str(reference["pid"]))
+        if (admission and process is not None and process.start_ticks == reference["start_ticks"]
+                and _request_process(int(reference["pid"]))):
+            continue
         # A still-open human terminal can predate this entire execution. Kernel
         # creation order proves it is not a descendant of any declared holder.
         # Newer, reused or unobservable identities remain blocking. The allocation
@@ -277,8 +280,10 @@ def holder_is_live(holder: WriterHolder) -> bool:
         cut = raw.rfind(")")
         if cut != -1 and raw[cut + 2 : cut + 3] in {"Z", "X"}:
             return False
-    except (FileNotFoundError, ProcessLookupError, OSError):
+    except (FileNotFoundError, ProcessLookupError):
         return False
+    except OSError as exc:
+        raise ControllerError("INVALID_HOLDER", "recorded holder state is unavailable") from exc
     return True
 
 
@@ -322,7 +327,15 @@ def process_group_is_live(holder: WriterHolder) -> bool:
 
 def own_ancestry() -> set[int]:
     """This process and its ancestors: the caller asking for an action is not a user of the checkout."""
-    chain, pid = set(), os.getpid()
+    return _ancestry(os.getpid())
+
+
+def _request_process(pid: int) -> bool:
+    return pid in own_ancestry() or os.getpid() in _ancestry(pid)
+
+
+def _ancestry(pid: int) -> set[int]:
+    chain = set()
     while pid > 1 and pid not in chain:
         chain.add(pid)
         try:
@@ -571,6 +584,10 @@ def acquire_writer_lease(
                 "reason": "no ordinary writer entitlement; dedicated operation gates still apply",
             }
             return payload
+        if record.external_bindings and record.lifecycle == "ACTIVE":
+            from .lifecycle import reap_admission_bindings
+
+            record = reap_admission_bindings(store, snapshot, record, item.path)
         existing = snapshot.writer_leases.get(record.allocation_id)
         if foreign_runtime_bindings(record, holder, existing.lease_id if existing else None):
             raise ControllerError("EXTERNAL_BINDING", "runtime bindings prevent a new writer")
@@ -608,11 +625,10 @@ def acquire_writer_lease(
                 lease = renewed
                 code = "WRITER_LEASE_RENEWED"
             else:
-                ancestry = own_ancestry()
                 if (
                     holder_is_live(existing.holder)
                     or process_group_is_live(existing.holder)
-                    or any(pid not in ancestry for pid, _ in paths_in_use(item.path))
+                    or any(not _request_process(pid) for pid, _ in paths_in_use(item.path))
                 ):
                     raise ControllerError(
                         "WRITER_LEASE_HELD",

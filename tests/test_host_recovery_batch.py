@@ -173,7 +173,9 @@ def test_only_proven_exits_settle_in_a_mixed_batch(executions, monkeypatch, faul
     assert after["requests"][safe]["state"] == "RELEASED"
     assert after["requests"][protected] == before["requests"][protected]
     assert after["requests"][extra] == before["requests"][extra]
-    if result is not None:
+    if isinstance(result, bool):
+        assert result  # the safe host reservation was released
+    else:
         outcomes = {item["request_id"]: item for item in result["decision"]["outcomes"]}
         assert set(outcomes) == {safe, protected, extra}
         assert outcomes[safe]["result"] == {
@@ -236,7 +238,9 @@ def test_failed_atomic_save_preserves_all_budgets_and_retry_is_idempotent(execut
     monkeypatch.setattr(resources.AdmissionLedger, "_save", fail)
     result = reconcile_exits()
     assert ledger.path.read_bytes() == before
-    if result is not None:
+    if isinstance(result, bool):
+        assert not result  # the failed atomic write released no budgets
+    else:
         assert all(item["blocker"] == "RESOURCE_OBSERVATION_UNAVAILABLE"
                    for item in result["decision"]["outcomes"])
     monkeypatch.setattr(resources.AdmissionLedger, "_save", original)
@@ -319,6 +323,7 @@ def test_batch_failure_does_not_hold_host_lock_during_repository_recovery(execut
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             recovered.append(row["request"]["allocation_id"])
         assert apply
+        return {"code": "EXECUTION_RESOURCES_RELEASED"}
 
     monkeypatch.setattr(resources.AdmissionLedger, "_save", fail)
     monkeypatch.setattr(resources, "_reconcile_execution", recover)

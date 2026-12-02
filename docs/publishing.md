@@ -119,8 +119,7 @@ original bundle and current release. Audit destinations and rerun failed jobs in
 
 ### Candidate review evidence
 
-Set `verify_candidate_snapshot = true` in the repository policy's existing `[review]` table
-to validate preparation evidence using the installed Snapshot Runner. Run `branch-review`
+Controller verifies every new preparation with the installed Snapshot Runner. Run `branch-review`
 on the clean integration checkout against its prepared base. Supply its full SHA-256 to
 `integration-validate --snapshot-receipt-id`. The `snapshot-runner:` prefix is also accepted.
 Controller calls the Runner's read interface to verify the stored artifact, checkout, review

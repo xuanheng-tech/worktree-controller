@@ -1315,8 +1315,11 @@ def test_pre_admission_reconciliation_leaves_running_holders_untouched(monkeypat
     }
     monkeypatch.setattr(resource_admission.AdmissionLedger, "read", lambda self: {"requests": rows})
     reconciled = []
-    monkeypatch.setattr(resource_admission, "_reconcile_execution",
-                        lambda row, apply: reconciled.append(row["request"]["allocation_id"]))
+    def recover(row, *, apply):
+        reconciled.append(row["request"]["allocation_id"])
+        return {"code": "EXECUTION_RESOURCES_RELEASED"}
+
+    monkeypatch.setattr(resource_admission, "_reconcile_execution", recover)
     resource_admission.reconcile_finished_executions()
     assert reconciled == ["b", "c"]
 
@@ -1352,7 +1355,7 @@ def test_execution_admission_reconciles_only_when_it_can_change_the_answer(
 
     monkeypatch.setattr(resource_admission, "_admit_execution_once", attempt)
     monkeypatch.setattr(resource_admission, "reconcile_finished_executions",
-                        lambda: calls.__setitem__("reconcile", calls["reconcile"] + 1))
+                        lambda **_: calls.__setitem__("reconcile", calls["reconcile"] + 1))
     result = resource_admission.admit_execution(
         __import__("pathlib").Path("/fixture"), target=__import__("pathlib").Path("/fixture/t"),
         owner=OWNER, client_id=OWNER, session_id="s")
@@ -1492,22 +1495,76 @@ def test_unbound_execution_retry_is_idempotent_and_cancel_stays_terminal(governe
     assert _store(governed).load() == snapshot
 
 
-def test_finished_run_recovery_requires_resume_of_parked_allocation(governed, bound_session):
+def test_finished_run_recovery_admits_waiter_in_same_checkout(governed, bound_session, monkeypatch):
     allocation, request_id, process = bound_session
-    process.terminate()
+    monkeypatch.chdir(allocation["path"])
+    process.kill()
     process.wait(timeout=5)
     snapshot = _store(governed).load()
-    with pytest.raises(ControllerError) as error:
-        _execution_admit(
-            governed, Path(allocation["path"]), "session-agent-session-old", run_id="next-run",
-        )
-    assert error.value.code == "EXECUTION_AUTHORITY_CHANGED"
+    decision = _execution_admit(
+        governed, Path(allocation["path"]), "session-agent-session-old", run_id="next-run",
+    )
+    assert decision["code"] == "RESOURCE_AVAILABLE"
     rows = resource_admission.AdmissionLedger().read()["requests"]
     assert rows[request_id]["state"] == "RELEASED"
-    assert sum(row["request"].get("kind") == "execution" for row in rows.values()) == 1
+    assert sum(row["request"].get("kind") == "execution" for row in rows.values()) == 2
     after = _store(governed).load()
     record = after.records[allocation["allocation_id"]]
-    assert record.lifecycle == "RETAINED" and not record.external_bindings
+    assert allocation["allocation_id"] not in after.writer_leases
+    assert record.lifecycle == "ACTIVE" and not record.external_bindings
     assert record.authority_key == snapshot.records[allocation["allocation_id"]].authority_key
     assert record.scope_paths == snapshot.records[allocation["allocation_id"]].scope_paths
     assert Path(allocation["path"]).exists()
+
+
+def test_writer_lease_reaps_dead_runtime_before_direct_takeover(governed, bound_session, monkeypatch):
+    allocation, request_id, process = bound_session
+    target = Path(allocation["path"])
+    process.kill()
+    process.wait(timeout=5)
+    monkeypatch.chdir(target)
+    acquired = session_admission.acquire_writer_lease(
+        governed.repo, target=target, owner=OWNER, client_id=OWNER, holder_pid=os.getpid(),
+        session_id="replacement", run_id="replacement",
+    )["decision"]
+    state = _store(governed).load()
+    assert state.writer_leases[allocation["allocation_id"]].lease_id == acquired["lease_id"]
+    assert not state.records[allocation["allocation_id"]].external_bindings
+    assert resource_admission.AdmissionLedger().read()["requests"][request_id]["state"] == "RELEASED"
+
+
+def test_waiting_cli_does_not_discount_an_independent_checkout_user(governed, bound_session, monkeypatch):
+    allocation, request_id, old = bound_session
+    target = Path(allocation["path"])
+    old.kill()
+    old.wait(timeout=5)
+    monkeypatch.chdir(target)
+    argv = ["execution-admit", "--repo", str(governed.repo), "--path", str(target),
+            "--owner", OWNER, "--client-id", OWNER, "--session-id", "waiting", "--json"]
+    with subprocess.Popen(["sleep", "60"], cwd=target, start_new_session=True) as observer:
+        try:
+            waiting = _cli_process(argv)
+            assert waiting.returncode == 0, waiting.stderr
+            assert json.loads(waiting.stdout)["decision"]["code"] == "RESOURCE_WAIT"
+            assert resource_admission.AdmissionLedger().read()["requests"][request_id]["state"] == "ALLOCATED"
+        finally:
+            observer.terminate()
+    admitted = _cli_process(argv)
+    assert admitted.returncode == 0, admitted.stderr
+    assert json.loads(admitted.stdout)["decision"]["code"] == "RESOURCE_AVAILABLE"
+
+
+def test_checkout_wait_reclaims_dead_execution_and_preserves_disk_budget(governed, bound_session, host):  # noqa: F811
+    allocation, request_id, old = bound_session
+    old.kill()
+    old.wait(timeout=5)
+    counters, ledger, _ = host
+    available = counters["bytes"]
+    counters["bytes"] = 0
+    target, blocked = acquire_one(governed, task="next-checkout", authority="next-checkout")
+    assert blocked["decision"]["code"] == "RESOURCE_WAIT" and not target.exists()
+    assert ledger.read()["requests"][request_id]["state"] == "RELEASED"
+    assert not _store(governed).load().records[allocation["allocation_id"]].external_bindings
+    counters["bytes"] = available
+    _, acquired = acquire_one(governed, task="next-checkout", authority="next-checkout")
+    assert acquired["decision"]["code"] == "ACQUIRED" and target.is_dir()

@@ -494,9 +494,10 @@ def test_allocation_lookup_refuses_ambiguous_integration_identity() -> None:
         assert caught.value.code == "INVALID_METADATA"
 
 
-def test_candidate_policy_checks_snapshot_before_prepared_receipt(monkeypatch) -> None:
-    policy = POLICY_THREE_CANDIDATES.replace("[review]", "[review]\nverify_candidate_snapshot = true")
-    with GitRepository(linked=0, policy_text=policy) as repository:
+def test_candidate_checks_receipts_without_policy_opt_in(monkeypatch, tmp_path) -> None:
+    import hashlib
+
+    with GitRepository(linked=0, policy_text=POLICY_THREE_CANDIDATES) as repository:
         adopt_canonical(repository)
         _configure_remote(repository)
         _, allocation, handoff = _source(
@@ -507,8 +508,19 @@ def test_candidate_policy_checks_snapshot_before_prepared_receipt(monkeypatch) -
         candidate, _ = _claim(repository, task="review-candidate", intent_id=intent_id)
         store = MetadataStore(inventory(repository.repo).common_dir)
         intent = store.load().integration_intents[intent_id]
+        evidence = tmp_path / "tests.log"
+        evidence.write_bytes(b"passed\n")
+        checks = dict(target=candidate, expected_record_version=1, owner="integration-owner",
+                      validation_evidence_id="candidate-checks", snapshot_receipt_id="same-placeholder")
+        tests_id = "sha256:" + hashlib.sha256(evidence.read_bytes()).hexdigest()
+        with pytest.raises(ControllerError, match="provide the test log"):
+            lifecycle_module.validate_integration(repository.repo, **checks, tests_receipt_id=tests_id)
+        with pytest.raises(ControllerError, match="SHA-256 differs"):
+            lifecycle_module.validate_integration(repository.repo, **checks, tests_receipt_id="sha256:" + "f"*64,
+                                                  tests_evidence_file=evidence)
         with pytest.raises(ControllerError, match="full Snapshot Runner SHA-256"):
-            _validate(repository, candidate, "same-placeholder")
+            lifecycle_module.validate_integration(repository.repo, **checks, tests_receipt_id=tests_id,
+                                                  tests_evidence_file=evidence)
         assert store.load().integration_intents[intent_id].state == "PREPARING_INTEGRATION"
 
         digest = "d" * 64
@@ -523,7 +535,7 @@ def test_candidate_policy_checks_snapshot_before_prepared_receipt(monkeypatch) -
         monkeypatch.setattr(lifecycle_module, "verify_candidate_snapshot", read_snapshot)
         prepared = lifecycle_module.validate_integration(
             repository.repo, target=candidate, expected_record_version=1, owner="integration-owner",
-            validation_evidence_id="candidate-checks", tests_receipt_id="candidate-tests",
+            validation_evidence_id="candidate-checks", tests_receipt_id=tests_id, tests_evidence_file=evidence,
             snapshot_receipt_id=f"snapshot-runner:bounded:{digest}",
         )
         assert prepared["decision"]["snapshot_review"]["truncated"] is True

@@ -10,8 +10,8 @@ Mount floor (host rootfs otherwise unchanged):
 
 - protected canonical checkout, its Git common directory and every linked
   worktree: read-only;
-- Git object store, remote-tracking refs and ``FETCH_HEAD`` of every governed
-  repository: writable, so fetch and push keep working from any checkout;
+- Git object store, loose tags, remote-tracking refs and ``FETCH_HEAD`` of every
+  governed repository: writable, so fetch, push and tag creation work;
 - linked worktrees held by this session (re-confirmed by ``check``): writable,
   together with their own Git admin directory and the repository's branch refs;
 - when the command starts inside a protected canonical checkout, the trusted
@@ -186,6 +186,10 @@ def mount_arguments(
         vanishable.update(path for path in repository.linked if path not in writable)
         held = [path for path in repository.linked if path in writable]
         read_write.extend(repository.common_dir / name for name in _COMMON_WRITABLE)
+        # Creating an annotated tag locks only its loose ref, even after pack-refs.
+        tags = repository.common_dir / "refs/tags"
+        if tags.is_dir() and tags.resolve() == tags:
+            read_write.append(tags)
         # repo.lock stays writable so read-only Controller queries can take their shared flock.
         read_write.append(MetadataStore(repository.common_dir).lock_file)
         if held:

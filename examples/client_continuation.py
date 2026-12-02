@@ -114,7 +114,7 @@ def main():
         return result
 
     capabilities = wc("capabilities")["decision"]
-    require(capabilities.get("contract_version") == 63
+    require(capabilities.get("contract_version") == 64
             and capabilities.get("storage_layout_version") == 5,
             "unsupported CLI or storage contract; no repository operation was started")
     for capability in ("task_workflow_version", "session_closeout_expectations_version",

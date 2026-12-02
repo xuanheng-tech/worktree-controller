@@ -41,6 +41,8 @@ the exact `--expected-record-version` (CAS) read from `status --json`; reread af
    --source-allocation <id>`, then `integration-claim --owner --intent-id <id>`. Test in the
    candidate, then `integration-validate --path <candidate> --expected-record-version
    --owner --validation-evidence-id --tests-receipt-id --snapshot-receipt-id`.
+   Supply the Snapshot Runner branch-review ID for the exact prepared base and candidate.
+   For a `sha256:<digest>` tests receipt, pass the log via `--tests-evidence-file PATH`.
    Overlapping scopes wait in `WAITING_SCOPE`; respect earlier owners.
 7. **Publish main.** `lease-acquire --path <candidate> --expected-record-version --owner
    --run-id <run>`, pass the returned lease/run unchanged to Git Finalizer
@@ -74,6 +76,11 @@ Controller refusals are specific; act on what they return instead of improvising
 - `NEEDS_REPREPARE` → `integration-refresh` and validate again. A real conflict moves only that
   intent to `ATTENTION_REQUIRED`; use `integration-retry` and `integration-claim
   --resolve-conflicts` as advertised. HEAD or scope drift in a candidate → `quarantine`.
+- A publisher receiving `PUBLICATION_TURN_RESERVED` retries after the named intent publishes
+  or its priority window expires. On `PUBLICATION_RECOVERY_REQUIRED` from lease acquisition,
+  execute `decision.recovery_argv` to complete the remotely verified lease.
+- Replacement managed sessions may wait inside the target checkout. Admission checks dead typed
+  bindings and releases their execution budgets once the holder, group and other users clear.
 - Blocked execution processes: `doctor --namespace-pid <pid>` before blaming metadata. Missing
   process evidence is `UNKNOWN`, not proof of a dead writer.
 - `BINDING_IDENTITY_DRIFT`: treat the checkout as unmanaged; its real owner adopts it.

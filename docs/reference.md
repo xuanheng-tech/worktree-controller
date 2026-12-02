@@ -7,6 +7,39 @@ For a first run, use the [getting started guide](getting-started.md). This refer
 the detailed contracts, historical compatibility notes and benchmark evidence previously in the README.
 The [CLI contract](../tool_cli_contract.json) is authoritative for exact interfaces.
 
+## Agent admission and publication (CLI contract 64)
+
+The shell floor permits annotated tag creation through the Git object store and loose
+`refs/tags`. Git can create a new loose tag alongside packed refs using the tag's own lock.
+The protected canonical checkout and its branch refs retain their read-only mounts.
+A literal newline inside a quoted argument is accepted in a direct invocation of a trusted
+governance CLI. A command separator outside quotes still routes the shell through the floor.
+
+Execution and writer admission inspect typed bindings for the requested allocation. Once
+the recorded holder and its group have exited, the existing runtime scan checks for other
+users. The waiting request's process tree and its ancestors may hold the checkout open.
+Other users and unresolved process evidence continue to occupy the allocation. When
+checkout resource admission waits, it can also settle dead executions that still hold budget.
+
+Every new integration validation resolves the Snapshot Runner receipt against the exact
+candidate and base. For a SHA-256 test receipt, pass the log as
+`--tests-evidence-file PATH` alongside `--tests-receipt-id sha256:<digest>`.
+The hash covers the original file bytes. See [candidate review evidence](publishing.md#candidate-review-evidence).
+
+A stale-base transition or a refresh onto a different base starts a 15-minute priority window.
+Among active candidates in those windows, the lowest queue sequence has the next publication turn.
+Other base-current candidates receive `PUBLICATION_TURN_RESERVED` with the intent ID,
+queue sequence and expiry in `decision`. The holder still validates the rebuilt candidate
+and acquires the ordinary lease against freshly fetched main. Publication, expiry or a blocked
+intent frees the turn. External writers can independently advance the remote.
+
+After Git Finalizer verifies a push, complete the lease with its `record_id`, `lease_id`,
+`run_id`, `candidate_oid`, candidate path and current record version. If acquisition
+observes an expired lease whose candidate is already in the remote branch, its
+`PUBLICATION_RECOVERY_REQUIRED` response includes `decision.recovery_argv`.
+The holder or repository control plane can execute these arguments directly. Completion
+fetches the remote again and checks the original candidate, lease, run and allocation CAS.
+
 ## Repository lock admission (1.32.12)
 
 `repository_lock_admission_version: 1` retains CLI contract 61 and storage layout 5. All new
@@ -2553,9 +2586,10 @@ with the same versioned installed entry points. Each sample uses a new isolated 
 HOME and resource ledger, containing the requested number of synthetic lost-exit host
 reservations and one actual live writer. The three cases cover immediately available admission,
 memory waiting that recovers a finished reservation, and an old run's identity recovery.
-The memory case includes one extra blocking reservation. Identity recovery deliberately measures
-the expected `EXECUTION_AUTHORITY_CHANGED` refusal after retaining the unfinished task; an
-untimed formal resume and admission must then succeed. No task completion is inferred.
+The memory case includes one extra blocking reservation. In 1.41.0 the identity case measures
+admission of a replacement run on the active allocation and verifies settlement of its previous
+run. When benchmarking an older Controller that parks the allocation, the benchmark records its
+`EXECUTION_AUTHORITY_CHANGED` refusal and verifies a subsequent resume and admission.
 
 This mode starts the selected entry point's Python interpreter and installed `CLI.main` in a
 fresh process with fixed memory and PSI probes; Git, metadata, locking and durable writes are

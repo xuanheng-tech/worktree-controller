@@ -147,7 +147,7 @@ def test_publication_receipt_proves_source_owner_separately_from_publisher(monke
         monkeypatch.setattr(MetadataStore, "_load_unlocked", lambda self: snapshot)
         repeated = lifecycle_history(repository.repo, integration_intent_id=intent_id)["decision"]
         assert repeated["closed_releases"] == history["closed_releases"]
-        assert delivery["prepared_snapshot_reviews"] == {}
+        assert delivery["prepared_snapshot_reviews"][delivery["prepared_candidate_receipt"]["receipt_id"]]["status"] == "complete"
         prepared = next(iter(snapshot.prepared_candidate_receipts.values()))
         review = {
             "snapshot_id": prepared.snapshot_receipt_id,

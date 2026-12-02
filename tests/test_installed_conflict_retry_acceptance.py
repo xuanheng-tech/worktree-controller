@@ -117,19 +117,28 @@ def claim(case, intent_id, name, *, resolve=False, code="INTEGRATION_CANDIDATE_C
 
 
 def prepare(case, path, content, label, *, relative_path=FILE):
-    # These are explicit fixture content/Git checks, not a fabricated Snapshot Runner receipt.
+    # Persist the content/Git checks separately from the candidate branch review.
     assert (path / relative_path).read_text() == content and not git(path, "status", "--short")
     evidence = {"kind": "fixture-content-and-git-review", "label": label,
                 "head": git(path, "rev-parse", "HEAD"), "scope": [relative_path], "content": content,
                 "parents": git(path, "show", "-s", "--format=%P", "HEAD").split()}
     raw = (json.dumps(evidence, sort_keys=True) + "\n").encode()
-    (case["root"] / (label + "-validation.json")).write_bytes(raw)
+    tests_file = case["root"] / (label + "-validation.json")
+    tests_file.write_bytes(raw)
+    candidate = item(case, path)
+    tag = "base-" + label
+    git(path, "tag", tag, candidate["base_commit"])
+    snapshot = subprocess.run(["snapshot-runner", "branch-review", "--summary", "--repo", str(path), tag],
+                              cwd=case["root"], env=case["environment"], capture_output=True, text=True)
+    assert snapshot.returncode == 0, snapshot.stderr
+    review = json.loads(snapshot.stdout)
+    assert review["status"] == "complete", review
     digest = hashlib.sha256(raw).hexdigest()
     return controller(case, "integration-validate", "--path", path, "--owner", OWNER,
-                      "--expected-record-version", item(case, path)["record_version"],
+                      "--expected-record-version", candidate["record_version"],
                       "--validation-evidence-id", "fixture-validation:" + digest,
-                      "--tests-receipt-id", "fixture-content:" + digest,
-                      "--snapshot-receipt-id", "fixture-review:" + digest)["decision"]
+                      "--tests-receipt-id", "sha256:" + digest, "--tests-evidence-file", tests_file,
+                      "--snapshot-receipt-id", review["snapshot_id"])["decision"]
 
 
 def publish(case, path, content, label, *, relative_path=FILE):

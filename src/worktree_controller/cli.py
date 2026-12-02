@@ -26,6 +26,7 @@ from .governance import gc_apply, gc_plan
 from .integration_conflict import resolve_integration
 from .integration_retry import retry_integration
 from .lifecycle import (
+    PublicationLeaseRefusal,
     abandon_integration_intent,
     abort_integration,
     abort_publication_lease,
@@ -383,6 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate_parser.add_argument("--owner", required=True)
     validate_parser.add_argument("--validation-evidence-id", required=True)
     validate_parser.add_argument("--tests-receipt-id")
+    validate_parser.add_argument("--tests-evidence-file", type=Path)
     validate_parser.add_argument("--snapshot-receipt-id")
 
     integration_reopen_parser = commands.add_parser(
@@ -1104,7 +1106,7 @@ def _main(argv: list[str] | None) -> int:
             payload = envelope("capabilities")
             payload["decision"] = {
                 "code": "CAPABILITIES",
-                "contract_version": 63,
+                "contract_version": 64,
                 "sandbox_mode_version": 2,
                 "conflict_check_version": 1,
                 "hook_adapter_version": 1,
@@ -1403,6 +1405,7 @@ def _main(argv: list[str] | None) -> int:
                 owner=parsed.owner,
                 validation_evidence_id=parsed.validation_evidence_id,
                 tests_receipt_id=parsed.tests_receipt_id,
+                tests_evidence_file=parsed.tests_evidence_file,
                 snapshot_receipt_id=parsed.snapshot_receipt_id,
             )
         elif parsed.command == "integration-reopen":
@@ -2039,6 +2042,8 @@ def _main(argv: list[str] | None) -> int:
         code = exc.code if isinstance(exc, ControllerError) else "FILESYSTEM_ERROR"
         payload["errors"] = [{"code": code, "message": str(exc)}]
         payload["decision"] = {"code": "ERROR", "reason": str(exc)}
+        if isinstance(exc, PublicationLeaseRefusal):
+            payload["decision"].update(exc.details)
         if parsed.command == "canonical-refresh":
             from .canonical_refresh import CanonicalProcessOccupancyError
 

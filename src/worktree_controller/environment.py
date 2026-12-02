@@ -1096,6 +1096,7 @@ def runtime_authority_evidence(
                 }
             )
         result["observed_references"].extend(
-            {**reference, "classification": "OBSERVED_REFERENCE"} for reference in scan.references
+            {**reference, "classification": "OBSERVED_REFERENCE", "start_ticks": row["start_ticks"]}
+            for reference in scan.references
         )
     return result

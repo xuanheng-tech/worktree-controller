@@ -462,14 +462,14 @@ _FLOOR_EXEMPT_SYSTEM_EXECUTABLES = {"sudo": Path("/usr/bin/sudo")}
 
 
 def _is_simple_command(command):
-    """True for one plain command: no operators, redirections, expansions or newlines."""
+    """A literal newline separates commands only outside quotes."""
     quote = None
     for character in command:
         if quote == "'":
             if character == "'":
                 quote = None
             continue
-        if character in "$`\\" or character == "\n":
+        if character in "$`\\":
             return False
         if quote == '"':
             if character == '"':
@@ -477,7 +477,7 @@ def _is_simple_command(command):
             continue
         if character in "'\"":
             quote = character
-        elif character in ";&|<>(){}*?[]#~":
+        elif character in ";&|<>(){}*?[]#~\n":
             return False
     return quote is None
 

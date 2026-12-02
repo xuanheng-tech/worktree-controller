@@ -37,12 +37,12 @@ def test_fresh_installed_processes_measure_and_verify_each_admission_path(benchm
     proof = result["verification"]
     assert proof["budget_verified"] and proof["request_idempotent"]
     assert proof["live_writer_unchanged"] and proof["scope_unchanged"] and proof["publication_unchanged"]
-    assert proof["finished_allocated"] == (2 if case == "available" else 0)
-    assert proof["finished_released"] == {"available": 0, "memory-recovery": 3, "identity-recovery": 2}[case]
-    assert proof["post_resume_available"] == (case == "identity-recovery")
+    assert proof["finished_allocated"] == (0 if case == "memory-recovery" else 2)
+    assert proof["finished_released"] == {"available": 0, "memory-recovery": 3, "identity-recovery": 0}[case]
+    assert not proof["post_resume_available"]
     assert result["seconds"] > 0 and result["peak_rss_kib"] > 0
     initial = json.loads((tmp_path / case / "first-result.json").read_text())
-    assert initial["exit_code"] == (2 if case == "identity-recovery" else 0)
+    assert initial["exit_code"] == 0
     rows = json.loads((tmp_path / case / "host-state/worktree-controller/resource-admission/v1/state.json").read_text())["requests"]
     holders = [row["holder"] for row in rows.values() if row.get("holder")]
     assert all(not holder_is_live(WriterHolder(**holder)) for holder in holders)
@@ -90,11 +90,15 @@ def test_execution_profile_retains_initial_recovery_instead_of_untimed_replays(
     root = tmp_path / case
     result = benchmark["measure_admission"](controller, f"worktree-controller {__version__}",
         root, 2, case, 30, repo_count=2, profile=True)
-    assert result["profile"]["metadata_snapshot_loads"] > 1
+    loads = result["profile"]["metadata_snapshot_loads"]
+    if case == "identity-recovery":
+        assert loads == 1
+    else:
+        assert loads > 1
     assert result["profile"] == json.loads((root / "profile.json").read_text())
     assert result["verification"]["request_idempotent"]
     initial = json.loads((root / "first-result.json").read_text())
-    assert initial["exit_code"] == (2 if case == "identity-recovery" else 0)
+    assert initial["exit_code"] == 0
 
 
 def test_existing_output_is_rejected_without_changes(controller, tmp_path):

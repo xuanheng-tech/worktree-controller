@@ -501,12 +501,9 @@ def test_waiting_claim_after_main_advance_recovers_original_request(host, shared
     assert intent.base_main_oid == old_base
     assert store.load().publication_lease is None
     record = store.load().records[intent.allocation_id]
-    lifecycle.validate_integration(
-        repository.repo, target=target, owner="integration-owner",
-        expected_record_version=record.record_version,
-        validation_evidence_id="old-base-preparation",
-        tests_receipt_id="tests:old-base", snapshot_receipt_id="snapshot:old-base",
-    )
+    from tests.test_integration_pipeline import _validate
+
+    _validate(repository, target, "old-base-preparation", expected_record_version=record.record_version)
     record = store.load().records[intent.allocation_id]
     refreshed = lifecycle.refresh_integration(
         repository.repo, target=target, owner="integration-owner",
@@ -518,12 +515,8 @@ def test_waiting_claim_after_main_advance_recovers_original_request(host, shared
     assert intent.base_main_oid == new_base
     assert intent.queue_sequence == queued["queue_sequence"]
     record = store.load().records[intent.allocation_id]
-    validated = lifecycle.validate_integration(
-        repository.repo, target=target, owner="integration-owner",
-        expected_record_version=record.record_version,
-        validation_evidence_id="recovered-main-validation",
-        tests_receipt_id="tests:recovered-main", snapshot_receipt_id="snapshot:recovered-main",
-    )["decision"]
+    validated = _validate(repository, target, "recovered-main-validation",
+                          expected_record_version=record.record_version)["decision"]
     assert validated["state"] == "READY_TO_PUBLISH"
     assert store.load().publication_lease is None
 

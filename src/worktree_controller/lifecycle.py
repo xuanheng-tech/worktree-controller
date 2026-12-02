@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import time
 import uuid
@@ -1644,6 +1645,9 @@ def acquire(
     payload = _acquire_once(repository_path, **arguments)
     if payload["decision"]["code"] == "RESOURCE_WAIT":
         policy = load_policy(inventory(repository_path).canonical_path)
+        from .resource_admission import reconcile_finished_executions
+
+        recovered = reconcile_finished_executions()
         if policy.automatic_feature_audit_release and _has_convergeable_release_intent(
             repository_path
         ):
@@ -1655,8 +1659,10 @@ def acquire(
                 )
             except ControllerError as blocked:
                 payload["decision"]["cleanup_blocker"] = blocked.code
-            else:
-                return _acquire_once(repository_path, **arguments)
+                return payload
+            recovered = True
+        if recovered:
+            return _acquire_once(repository_path, **arguments)
     return payload
 
 
@@ -3553,6 +3559,55 @@ def reopen(
     return payload
 
 
+def _persist_bindings(
+    store: MetadataStore, snapshot: MetadataSnapshot, record: MetadataRecord,
+    bindings: list[str], action: str, removed: tuple[WriterHolder, str | None] | None,
+    *, admission_waiter: bool = False,
+) -> MetadataRecord:
+    from .resource_admission import release_execution
+    from .writer_lease import runtime_binding, same_holder
+
+    updated = record
+    if set(bindings) != set(record.external_bindings):
+        _cancel_release_intents(store, snapshot, record.allocation_id, event="BINDING_CHANGED",
+                                blocker="BINDING_IDENTITY_CHANGED")
+        updated = _updated_record(record,
+                                  "EXTERNAL_BINDING_REMOVED" if action == "remove" else "EXTERNAL_BINDING_ADDED",
+                                  external_bindings=tuple(sorted(bindings)))
+        store.replace_record(updated)
+    if removed is not None and not any(
+        (other := runtime_binding(value)) is not None and other[1] == removed[1] for value in bindings
+    ):
+        release_execution(snapshot.repository_id, record.allocation_id, removed[1])
+        lease = snapshot.writer_leases.get(record.allocation_id)
+        if (admission_waiter and lease is not None and lease.lease_id == removed[1]
+                and same_holder(lease.holder, removed[0])):
+            store.remove_writer_lease(record.allocation_id)
+            del snapshot.writer_leases[record.allocation_id]
+    return updated
+
+
+def reap_admission_bindings(
+    store: MetadataStore, snapshot: MetadataSnapshot, record: MetadataRecord, target: Path,
+) -> MetadataRecord:
+    """Settle dead executions of the allocation being admitted under its repository lock."""
+    from .writer_lease import assert_runtime_clear, holder_is_live, runtime_binding
+
+    for value in record.external_bindings:
+        declared = runtime_binding(value)
+        if declared is None or holder_is_live(declared[0]):
+            continue
+        try:
+            assert_runtime_clear(target, (declared[0],), admission=True)
+        except ControllerError as exc:
+            if exc.code not in {"RUNTIME_OCCUPIED", "RUNTIME_SCAN_UNCERTAIN", "HOLDER_PROCESS_GROUP_UNKNOWN"}:
+                raise
+            continue
+        remaining = [binding for binding in record.external_bindings if binding != value]
+        record = _persist_bindings(store, snapshot, record, remaining, "remove", declared, admission_waiter=True)
+    return record
+
+
 def update_external_binding(
     repository_path: Path,
     *,
@@ -3564,6 +3619,7 @@ def update_external_binding(
     holder_pid: int | None = None,
     observe: bool = True,
     recover_archived_codex_session: bool = False,
+    admission_waiter: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     binding_value = binding.strip()
@@ -3576,7 +3632,6 @@ def update_external_binding(
         raise ControllerError("INVALID_BINDING", "dry-run requires archived native removal")
     repository_initial = inventory(repository_path)
     store = MetadataStore(repository_initial.common_dir)
-    changed = False
     native_recovery = None
     with store.lock(exclusive=True):
         repository = inventory(repository_path)
@@ -3647,7 +3702,7 @@ def update_external_binding(
                                           "native recovery accepts only an agent binding")
                 native_recovery = observe_archived_session(_item.path, declared[0])
             else:
-                assert_runtime_clear(_item.path, (declared[0],))
+                assert_runtime_clear(_item.path, (declared[0],), admission=admission_waiter)
         elif recover_archived_codex_session:
             raise ControllerError("NATIVE_SESSION_RECOVERY_REFUSED",
                                   "native recovery requires an exact typed agent binding")
@@ -3692,34 +3747,11 @@ def update_external_binding(
                                required=load_policy(repository.canonical_path).resource_admission)
             if binding_value not in bindings:
                 bindings.append(binding_value)
-                changed = True
         elif binding_value in bindings:
             bindings.remove(binding_value)
-            changed = True
-        if changed:
-            _cancel_release_intents(
-                store,
-                snapshot,
-                record.allocation_id,
-                event="BINDING_CHANGED",
-                blocker="BINDING_IDENTITY_CHANGED",
-            )
-            updated = _updated_record(
-                record,
-                "EXTERNAL_BINDING_REMOVED" if action == "remove" else "EXTERNAL_BINDING_ADDED",
-                external_bindings=tuple(sorted(bindings)),
-            )
-            store.replace_record(updated)
-        else:
-            updated = record
-        if declared is not None:
-            from .resource_admission import release_execution
-
-            if action == "remove" and not any(
-                (other := runtime_binding(value)) is not None and other[1] == declared[1]
-                for value in updated.external_bindings
-            ):
-                release_execution(snapshot.repository_id, record.allocation_id, declared[1])
+        updated = _persist_bindings(store, snapshot, record, bindings, action,
+                                    declared if action == "remove" else None, admission_waiter=admission_waiter)
+        changed = updated.record_version != record.record_version
     payload = (
         compact_status(repository_path, command=f"binding-{action}", target=target)
         if observe
@@ -3977,6 +4009,7 @@ def validate_integration(
     validation_evidence_id: str,
     tests_receipt_id: str | None = None,
     snapshot_receipt_id: str | None = None,
+    tests_evidence_file: Path | None = None,
 ) -> dict[str, Any]:
     evidence = validation_evidence_id.strip()
     if not evidence or "\x00" in evidence or len(evidence) > 512:
@@ -4012,8 +4045,8 @@ def validate_integration(
             raise ControllerError(
                 "BLOCK_DRIFT", "prepared candidate repository identity is missing"
             )
-        tests_evidence = (tests_receipt_id or evidence).strip()
-        snapshot_evidence = (snapshot_receipt_id or evidence).strip()
+        tests_evidence = evidence if tests_receipt_id is None else tests_receipt_id.strip()
+        snapshot_evidence = evidence if snapshot_receipt_id is None else snapshot_receipt_id.strip()
         if not tests_evidence or not snapshot_evidence:
             raise ControllerError(
                 "MISSING_PREPARATION_EVIDENCE", "tests and Snapshot receipt identities are required"
@@ -4026,13 +4059,17 @@ def validate_integration(
                 "MISSING_PREPARATION_EVIDENCE",
                 "policy schema v4 requires explicit tests and Snapshot receipts",
             )
-        snapshot_review = None
-        if policy.verify_candidate_snapshot:
-            snapshot_review = verify_candidate_snapshot(
-                snapshot_evidence, item.path, item.branch, item.head, intent.base_main_oid
-            )
-            # Persist the content address used by evidence readers, regardless of input prefix.
-            snapshot_evidence = snapshot_review["snapshot_id"]
+        if tests_evidence_file is not None or tests_evidence.startswith("sha256:"):
+            if tests_evidence_file is None or not tests_evidence_file.is_file():
+                raise ControllerError("INVALID_TESTS_RECEIPT", "provide the test log with --tests-evidence-file")
+            with tests_evidence_file.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if tests_evidence != f"sha256:{digest}":
+                raise ControllerError("INVALID_TESTS_RECEIPT", "test evidence SHA-256 differs from the receipt")
+        snapshot_review = verify_candidate_snapshot(
+            snapshot_evidence, item.path, item.branch, item.head, intent.base_main_oid
+        )
+        snapshot_evidence = snapshot_review["snapshot_id"]
         tree_oid = commit_tree_oid(item.path, item.head)
         identity_payload = {
             "allocation_id": record.allocation_id,
@@ -4082,10 +4119,7 @@ def validate_integration(
         updated_record = _updated_record(
             record,
             "INTEGRATION_VALIDATED",
-            event_detail=(
-                {"prepared_receipt_id": receipt_id, "snapshot_review": snapshot_review}
-                if snapshot_review is not None else None
-            ),
+            event_detail={"prepared_receipt_id": receipt_id, "snapshot_review": snapshot_review},
             lifecycle="HANDOFF_READY",
             handoff_commit=item.head,
             finalizer_record_id=evidence,
@@ -4117,7 +4151,7 @@ def validate_integration(
     payload["decision"] = {
         "code": "INTEGRATION_PREPARED",
         "reason": "tests and Snapshot evidence are bound to the exact prepared candidate",
-        **({"snapshot_review": snapshot_review} if snapshot_review is not None else {}),
+        "snapshot_review": snapshot_review,
         "record_version": updated_record.record_version,
         **_intent_payload(updated_intent),
     }
@@ -5999,6 +6033,33 @@ def _validate_prepared_publication_receipt(
         raise ControllerError("MISSING_PREPARED_RECEIPT", "policy schema v4 requires a prepared receipt")
 
 
+class PublicationLeaseRefusal(ControllerError):
+    def __init__(self, code: str, message: str, **details: Any) -> None:
+        super().__init__(code, message)
+        self.details = details
+
+
+def _publication_turn(snapshot: MetadataSnapshot, intent: IntegrationIntent | None) -> None:
+    """Give a displaced publisher one bounded window to refresh and validate."""
+    now = datetime.fromisoformat(now_iso())
+    eligible = (row for row in snapshot.integration_intents.values()
+                if row.state in {"NEEDS_REPREPARE", "PREPARING_INTEGRATION", "READY_TO_PUBLISH"})
+    for other in sorted(eligible, key=lambda row: row.queue_sequence):
+        start = next((event["at"] for event in reversed(other.history)
+                      if event["event"] in {"PUBLICATION_BASE_STALE", "INTEGRATION_REFRESHED"}), None)
+        if start is None:
+            continue
+        until = datetime.fromisoformat(start) + timedelta(seconds=DEFAULT_PUBLICATION_LEASE_SECONDS)
+        if until > now:
+            if intent is None or other.intent_id != intent.intent_id:
+                raise PublicationLeaseRefusal(
+                    "PUBLICATION_TURN_RESERVED",
+                    f"intent {other.intent_id} has publication priority until {until.isoformat()}",
+                    intent_id=other.intent_id, queue_sequence=other.queue_sequence, expires_at=until.isoformat(),
+                )
+            return
+
+
 def acquire_publication_lease(
     repository_path: Path,
     *,
@@ -6062,9 +6123,22 @@ def acquire_publication_lease(
                     if observed_remote == existing_lease.candidate_oid or is_ancestor(
                         repository.canonical_path, existing_lease.candidate_oid, observed_remote
                     ):
-                        raise ControllerError(
+                        old_record = snapshot.records.get(existing_lease.allocation_id)
+                        old_item = next((wt for wt in repository.worktrees
+                                         if snapshot.bindings.get(wt.key) == existing_lease.allocation_id), None)
+                        if old_record is None or old_item is None:
+                            raise ControllerError("PUBLICATION_LEASE_DRIFT", "leased allocation is missing")
+                        argv = [
+                            "worktree-controller", "lease-complete", "--repo", str(repository.canonical_path),
+                            "--path", str(old_item.path), "--expected-record-version", str(old_record.record_version),
+                            "--lease-id", existing_lease.lease_id, "--published-commit", existing_lease.candidate_oid,
+                            f"--run-id={existing_lease.run_id}", "--finalizer-record-id",
+                            f"git-finalizer-integration-{existing_lease.lease_id}-{existing_lease.candidate_oid}", "--json",
+                        ]
+                        raise PublicationLeaseRefusal(
                             "PUBLICATION_RECOVERY_REQUIRED",
-                            "expired lease candidate is already remote; recover its receipt before publishing",
+                            f"expired lease candidate reached remote. Run {shlex.join(argv)}",
+                            recovery_argv=argv,
                         )
                     if observed_remote != existing_lease.expected_main_oid:
                         raise ControllerError(
@@ -6192,6 +6266,7 @@ def acquire_publication_lease(
                 store.replace_integration_intent(stale_intent)
                 _emit_lifecycle_event(store, repository_id, stale_intent, "NEEDS_REPREPARE")
             else:
+                _publication_turn(snapshot, intent)
                 if not is_ancestor(fetched_item.path, remote_head, fetched_item.head):
                     raise ControllerError(
                         "STALE_PUBLICATION_BASE",
@@ -6353,7 +6428,6 @@ def complete_publication_lease(
     receipt: PublicationReceipt
     updated: MetadataRecord
     item: WorktreeGitState | None = None
-    replayed = False
     for _attempt in range(2):
         prefetched_target: tuple[str, str] | None = None
         prefetched_head: str | None = None
@@ -6478,7 +6552,6 @@ def complete_publication_lease(
                         reconciled_at=now_iso(),
                     )
                     store.write_reconciliation_receipt(reconciliation)
-                replayed = True
                 break
             if retry_fetch:
                 if _attempt == 0:
@@ -6536,56 +6609,55 @@ def complete_publication_lease(
                     "REMOTE_PUBLICATION_MISMATCH",
                     "fresh remote publication branch does not equal or descend from the leased candidate",
                 )
+            verified_at = now_iso()
+            receipt = PublicationReceipt(
+                schema_version=PUBLICATION_RECEIPT_SCHEMA_VERSION,
+                receipt_id=lease.lease_id,
+                repository_id=lease.repository_id,
+                allocation_id=lease.allocation_id,
+                intent_id=intent.intent_id if intent is not None else None,
+                target_ref=lease.target_ref,
+                holder=lease.holder,
+                run_id=lease.run_id,
+                expected_main_oid=lease.expected_main_oid,
+                candidate_oid=lease.candidate_oid,
+                validation_evidence_id=lease.validation_evidence_id,
+                finalizer_record_id=finalizer_evidence,
+                status="REMOTE_VERIFIED",
+                acquired_at=lease.acquired_at,
+                remote_verified_at=verified_at,
+                lease_released_at=verified_at,
+                released_at=None,
+                lease_duration_ms=_duration_ms(lease.acquired_at, verified_at),
+                remote_verified_to_released_ms=None,
+                source_results=_publication_source_results(
+                    repository_after_fetch, intent, lease.candidate_oid
+                ),
+            )
+            store.write_publication_receipt(receipt)
+            updated = _updated_record(
+                record,
+                "PUBLICATION_COMPLETED",
+                lifecycle="PUBLISHED",
+                finalizer_record_id=finalizer_evidence,
+                finalizer_commit=published_oid,
+            )
+            store.replace_record(updated)
+            if intent is not None:
+                published_intent = _updated_intent(
+                    intent,
+                    "PUBLICATION_REMOTE_VERIFIED",
+                    state="REMOTE_VERIFIED",
+                    published_at=verified_at,
+                )
+                store.replace_integration_intent(published_intent)
+                if snapshot.repository_id is None:
+                    raise ControllerError("BLOCK_DRIFT", "repository metadata is missing")
+                _emit_lifecycle_event(
+                    store, snapshot.repository_id, published_intent, "REMOTE_VERIFIED"
+                )
+            store.remove_publication_lease(lease.lease_id)
             break
-    if not replayed:
-        verified_at = now_iso()
-        receipt = PublicationReceipt(
-            schema_version=PUBLICATION_RECEIPT_SCHEMA_VERSION,
-            receipt_id=lease.lease_id,
-            repository_id=lease.repository_id,
-            allocation_id=lease.allocation_id,
-            intent_id=intent.intent_id if intent is not None else None,
-            target_ref=lease.target_ref,
-            holder=lease.holder,
-            run_id=lease.run_id,
-            expected_main_oid=lease.expected_main_oid,
-            candidate_oid=lease.candidate_oid,
-            validation_evidence_id=lease.validation_evidence_id,
-            finalizer_record_id=finalizer_evidence,
-            status="REMOTE_VERIFIED",
-            acquired_at=lease.acquired_at,
-            remote_verified_at=verified_at,
-            lease_released_at=verified_at,
-            released_at=None,
-            lease_duration_ms=_duration_ms(lease.acquired_at, verified_at),
-            remote_verified_to_released_ms=None,
-            source_results=_publication_source_results(
-                repository_after_fetch, intent, lease.candidate_oid
-            ),
-        )
-        store.write_publication_receipt(receipt)
-        updated = _updated_record(
-            record,
-            "PUBLICATION_COMPLETED",
-            lifecycle="PUBLISHED",
-            finalizer_record_id=finalizer_evidence,
-            finalizer_commit=published_oid,
-        )
-        store.replace_record(updated)
-        if intent is not None:
-            published_intent = _updated_intent(
-                intent,
-                "PUBLICATION_REMOTE_VERIFIED",
-                state="REMOTE_VERIFIED",
-                published_at=verified_at,
-            )
-            store.replace_integration_intent(published_intent)
-            if snapshot.repository_id is None:
-                raise ControllerError("BLOCK_DRIFT", "repository metadata is missing")
-            _emit_lifecycle_event(
-                store, snapshot.repository_id, published_intent, "REMOTE_VERIFIED"
-            )
-        store.remove_publication_lease(lease.lease_id)
     cleanup: dict[str, Any] = {"result": "NOT_REQUESTED", "blocker": None}
     if auto_release and updated.lifecycle != "RELEASED":
         if item is None:

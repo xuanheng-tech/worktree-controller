@@ -12,9 +12,14 @@ from pathlib import Path
 import pytest
 
 from tests.test_controlled import acquire_one, adopt_canonical
-from tests.test_host_hook_security import ROOT, _invoke_hook, _make_fake_wc_home
+from tests.test_host_hook_security import (
+    ROOT,
+    _build_shell_hook_payload,
+    _invoke_hook,
+    _make_fake_wc_home,
+)
 from tests.test_retention_convergence import POLICY_V8
-from tests.test_shadow import GitRepository
+from tests.test_shadow import GitRepository, git
 from worktree_controller import floor_exec
 from worktree_controller.models import ControllerError
 from worktree_controller.writer_lease import acquire_writer_lease, resolve_holder
@@ -72,7 +77,12 @@ def test_floor_blocks_unheld_governed_writes_and_keeps_reads(tmp_path: Path) -> 
         linked, _ = acquire_one(repository, task="floor-b", authority="floor-b")
         outside = tmp_path / "outside"
         outside.mkdir()
+        git(repository.repo, "pack-refs", "--all")
         prefix = _floor_prefix(repository, set(), outside, tmp_path / "home")
+        canonical_floor = _floor_prefix(repository, set(), repository.repo, tmp_path / "home")
+        tag = _run_floor(canonical_floor, "git tag -a v1.0.0 -m release HEAD", repository.repo)
+        assert tag.returncode == 0, tag.stderr
+        assert git(repository.repo, "cat-file", "-t", "v1.0.0") == "tag"
 
         read = _run_floor(
             prefix, f"git -C {shlex.quote(str(repository.repo))} log -1 --oneline", outside
@@ -276,10 +286,14 @@ def _install_trusted_cli(fake_home: Path, name: str) -> Path:
     return exe
 
 
+@pytest.mark.parametrize("client", ["agy", "claude", "codex"])
 @pytest.mark.parametrize(
     ("command", "exempt"),
     [
         ("worktree-controller status --json", True),
+        ('git-finalize --mode commit-only -m "subject\n\nbody"', True),
+        ("worktree-controller review --reason 'one\ntwo'", True),
+        ("worktree-controller status\nworktree-controller status", False),
         ("git-finalize --summary --repo /x --mode verify-only", True),
         ("worktree-controller status --json | jq .", False),
         ("worktree-controller status --json; rm -rf x", False),
@@ -288,22 +302,23 @@ def _install_trusted_cli(fake_home: Path, name: str) -> Path:
     ],
 )
 def test_only_plain_trusted_governance_calls_skip_the_floor(
-    tmp_path: Path, command: str, exempt: bool
+    tmp_path: Path, client: str, command: str, exempt: bool
 ) -> None:
     with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
         adopt_canonical(repository)
         fake_home, _ = _make_fake_wc_home(tmp_path, ROOT)
         _install_trusted_cli(fake_home, "worktree-controller")
         _install_trusted_cli(fake_home, "git-finalize")
+        entry, payload = _build_shell_hook_payload(client, repository.repo, command)
         res = _invoke_hook(
             tmp_path,
-            entry_name="claude-worktree-hook",
+            entry_name=entry,
             event="PreToolUse",
-            payload=_shell_payload("claude", repository.repo, command),
+            payload=payload,
             fake_home=fake_home,
         )
     assert res.returncode == 0, res.stderr
-    rewritten = "hookSpecificOutput" in (res.stdout or "{}")
+    rewritten = "writer-session floor-exec" in res.stdout
     assert rewritten is (not exempt)
 
 

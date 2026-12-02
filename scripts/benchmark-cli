@@ -280,9 +280,9 @@ def admission_worker(config_path):
         observations[str(target)] = value
         return value
 
-    def recover(row, *, apply):
+    def recover(row, **options):
         try:
-            return original_recovery(row, apply=apply)
+            return original_recovery(row, **options)
         except (ControllerError, OSError) as exc:
             refusals.append({"code": getattr(exc, "code", "FILESYSTEM_ERROR"), "message": str(exc),
                 "request_id": resource_admission.fingerprint(row["request"]),
@@ -679,8 +679,9 @@ def verify_admission(fixture_state, case, payload, code):
     target = snapshot.records[fixture_state["target"]["allocation_id"]]
     if target.scope_paths != fixture_state.get("target_scope", ("fixture.txt",)):
         raise ValueError("admission changed the scope fence")
-    if case == "identity-recovery":
-        if (code != 2 or [error["code"] for error in payload["errors"]] != ["EXECUTION_AUTHORITY_CHANGED"]
+    resume_guard = case == "identity-recovery" and code == 2
+    if resume_guard:
+        if ([error["code"] for error in payload["errors"]] != ["EXECUTION_AUTHORITY_CHANGED"]
                 or target.lifecycle != "RETAINED" or target.external_bindings
                 or target.allocation_id in snapshot.writer_leases
                 or rows[fixture_state["old_key"]]["state"] != "RELEASED"):
@@ -691,14 +692,19 @@ def verify_admission(fixture_state, case, payload, code):
                 f"old_state={rows[fixture_state['old_key']]['state']}")
     elif code or payload["errors"] or payload["decision"]["code"] != "RESOURCE_AVAILABLE":
         raise ValueError(f"admission did not succeed: {payload}")
-    if case != "available" and any(state != "RELEASED" for state in history):
+    if case == "identity-recovery" and not resume_guard:
+        previous = rows[fixture_state["old_key"]]
+        if (target.lifecycle != "ACTIVE" or target.external_bindings or previous["state"] != "RELEASED"
+                or target.allocation_id in snapshot.writer_leases):
+            raise ValueError("replacement execution did not settle the previous run on its active allocation")
+    if (case == "memory-recovery" or resume_guard) and any(state != "RELEASED" for state in history):
         raise ValueError("recovery left provably finished reservations")
     if payload["warnings"]:
         raise ValueError("admission returned warnings")
     return {"live_writer_unchanged": True, "scope_unchanged": True,
         "publication_unchanged": True, "repository_history_unchanged": True,
         "finished_allocated": history.count("ALLOCATED"),
-        "finished_released": history.count("RELEASED"), "resume_guard": case == "identity-recovery"}
+        "finished_released": history.count("RELEASED"), "resume_guard": resume_guard}
 
 
 def measure_admission(controller, version, root, count, case, timeout, *,
@@ -789,7 +795,7 @@ def _measure_admission(controller, version, root, count, case, timeout, *,
                 env=fixture_state["env"])
             seed_json(root / "refusal-inspect.json", {"exit_code": inspected_code, "payload": inspected})
             raise
-        if case == "identity-recovery":
+        if proof["resume_guard"]:
             record = fixture_state["store"].load().records[fixture_state["target"]["allocation_id"]]
             lifecycle.resume(fixture_state["repo"], target=Path(fixture_state["target"]["path"]),
                 expected_record_version=record.record_version, owner="fixture-owner")
@@ -849,7 +855,7 @@ def _measure_admission(controller, version, root, count, case, timeout, *,
                 "writer_lease_verified": True, "write_guard_allowed": True, "bind_request_unchanged": True}
         return {**measured, **initial_profile,
             "verification": {**proof, **session_proof, "request_idempotent": True,
-                "budget_verified": True, "post_resume_available": case == "identity-recovery"}}
+                "budget_verified": True, "post_resume_available": proof["resume_guard"]}}
     finally:
         stop_processes(fixture_state["processes"])
 

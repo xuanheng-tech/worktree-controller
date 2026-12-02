@@ -299,7 +299,7 @@ def admit_execution(repository_path: Path, *, target: Path, owner: str, client_i
     # CLI recovery can reload several snapshots; the ordinary first attempt stays uncached.
     # Direct library callers keep their existing cache behavior unless already in a cache scope.
     with decode_cache() if _cache_recovery else nullcontext():
-        reconcile_finished_executions()
+        reconcile_finished_executions(waiting_target=target.resolve())
         return _admit_execution_once(repository_path, cancel=False, **arguments)
 
 
@@ -325,12 +325,16 @@ def _admit_execution_once(repository_path: Path, *, target: Path, owner: str, cl
         request["owner"] = owner
         from .writer_lease import holder_is_live, process_group_is_live
 
-        lease = snapshot.writer_leases.get(record.allocation_id)
         if cancel:
+            lease = snapshot.writer_leases.get(record.allocation_id)
             if lease is not None and (lease.holder.client_id, lease.holder.session_id, lease.holder.run_id) == (client_id, session_id, run_id):
                 raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "an acquired writer requires exit reconciliation")
             decision = AdmissionLedger().cancel_execution(request)
         else:
+            from .lifecycle import reap_admission_bindings
+
+            record = reap_admission_bindings(store, snapshot, record, item.path)
+            lease = snapshot.writer_leases.get(record.allocation_id)
             ledger = AdmissionLedger()
             scope = _execution_scope_tuple(request)
             reserved = any(
@@ -1551,7 +1555,7 @@ def _typed_host_recovery(ledger: AdmissionLedger, request_id: str, row: dict[str
     return holders, reference
 
 
-def reconcile_finished_executions() -> None:
+def reconcile_finished_executions(*, waiting_target: Path | None = None) -> bool:
     """Use existing guarded exit recovery before admitting another local execution.
 
     This also supports standalone clients without an external periodic reaper.
@@ -1564,8 +1568,9 @@ def reconcile_finished_executions() -> None:
         and row["request"].get("allocation_id") is None]
     # A failed atomic write keeps all durable budgets. Repository recovery
     # remains independent, without reversing the repository -> host lock order.
+    recovered = False
     with suppress(ControllerError, OSError):
-        _reconcile_finished_host_executions(ledger, host_requests)
+        recovered = bool(_reconcile_finished_host_executions(ledger, host_requests))
     for row in rows.values():
         if (row["request"].get("allocation_id") is None
                 or row["request"].get("kind") != "execution"
@@ -1576,11 +1581,17 @@ def reconcile_finished_executions() -> None:
             # scanned or locked; the reservation is evaluated again once it exits.
             continue
         try:
-            _reconcile_execution(row, apply=True)
+            if waiting_target is not None and row["request"]["target_path"] == str(waiting_target):
+                result = _reconcile_execution(row, apply=True, admission_waiter=True)
+            else:
+                result = _reconcile_execution(row, apply=True)
+            if result["code"] == "EXECUTION_RESOURCES_RELEASED":
+                recovered = True
         except (ControllerError, OSError):
             # Recovery failure keeps its budget and ordinary admission accounts
             # for it. The explicit admission-queue surface reports the blocker.
             continue
+    return recovered
 
 
 def _allocation_holder_running(row: dict[str, Any]) -> bool:
@@ -1595,7 +1606,7 @@ def _allocation_holder_running(row: dict[str, Any]) -> bool:
         return False
 
 
-def _reconcile_execution(row: dict[str, Any], *, apply: bool) -> dict[str, Any]:
+def _reconcile_execution(row: dict[str, Any], *, apply: bool, admission_waiter: bool = False) -> dict[str, Any]:
     """Recover lost exit notifications using existing typed runtime removal gates."""
     from .lifecycle import update_external_binding
     from .policy import load_policy
@@ -1664,9 +1675,10 @@ def _reconcile_execution(row: dict[str, Any], *, apply: bool) -> dict[str, Any]:
     for value in bindings:
         current = store.load().records[record.allocation_id]
         update_external_binding(repository.canonical_path, target=item.path, owner=current.owner,
-            expected_record_version=current.record_version, binding=value, action="remove")
+            expected_record_version=current.record_version, binding=value, action="remove",
+            admission_waiter=admission_waiter)
     policy = load_policy(repository.canonical_path)
-    if policy.reconciler_enabled:
+    if policy.reconciler_enabled and not admission_waiter:
         reconcile_writers(repository.canonical_path, actor=policy.reconciler_actor,
                           trigger="background", dry_run=False, only=(record.task_key,))
     return {"code": "EXECUTION_RESOURCES_RELEASED", "task_completed": False}
