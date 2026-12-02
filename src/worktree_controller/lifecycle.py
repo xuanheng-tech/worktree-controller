@@ -147,7 +147,9 @@ RELEASABLE_STATES = frozenset(
         "ARCHIVED",
     }
 )
-EVIDENCE_EXEMPT_RELEASE_STATES = frozenset({"NO_CHANGE_COMPLETED", "INTEGRATION_ABORTED", "RELEASE_READY"})
+EVIDENCE_EXEMPT_RELEASE_STATES = frozenset(
+    {"NO_CHANGE_COMPLETED", "INTEGRATION_ABORTED", "RELEASE_READY"}
+)
 DEFAULT_PUBLICATION_LEASE_SECONDS = 900
 MAX_PUBLICATION_LEASE_SECONDS = 3600
 TEARDOWN_TRANSACTION_RESULTS = {
@@ -246,9 +248,13 @@ def _blocking_scope_intent(
         if _scopes_overlap(candidate.scope_paths, other.scope_paths):
             if (
                 repository_path is not None
-                and other.state in {
-                    "QUEUED", "WAITING_SCOPE", "PREPARING_INTEGRATION",
-                    "READY_TO_PUBLISH", "NEEDS_REPREPARE",
+                and other.state
+                in {
+                    "QUEUED",
+                    "WAITING_SCOPE",
+                    "PREPARING_INTEGRATION",
+                    "READY_TO_PUBLISH",
+                    "NEEDS_REPREPARE",
                 }
                 and independent_progress_scopes(
                     repository_path,
@@ -500,7 +506,9 @@ def _assert_allocation_allowed(
         if not item.canonical and (record := _record_for(item, snapshot)) is not None
     )
     if role == "integration" and preparing >= policy.integration_candidate_limit:
-        raise ControllerError("BLOCK_INTEGRATION_SLOT", "integration preparation concurrency is occupied")
+        raise ControllerError(
+            "BLOCK_INTEGRATION_SLOT", "integration preparation concurrency is occupied"
+        )
     # Resource reservation follows authority and lineage validation, immediately
     # before the PREPARED journal. Checkout and writer counts never grant or refuse.
 
@@ -613,9 +621,7 @@ def lifecycle_events(
     _requested, common_dir = resolve_repository(repository_path)
     store = MetadataStore(common_dir)
     events = store.list_lifecycle_events(consumer)
-    payload = compact_status(
-        repository_path, command="lifecycle-events", full_status=full_status
-    )
+    payload = compact_status(repository_path, command="lifecycle-events", full_status=full_status)
     payload["command"] = "lifecycle-events"
     payload["decision"] = {
         "code": "LIFECYCLE_EVENTS",
@@ -928,7 +934,10 @@ def enqueue_integration(
             )
             initial_state = (
                 "WAITING_SCOPE"
-                if _blocking_scope_intent(snapshot, provisional, repository_path=repository.canonical_path) is not None
+                if _blocking_scope_intent(
+                    snapshot, provisional, repository_path=repository.canonical_path
+                )
+                is not None
                 else "QUEUED"
             )
             intent = integration_intent_from_dict(
@@ -1015,7 +1024,12 @@ def _queue_wait_decision(
 
 
 def _reuse_integration_claim(
-    repository_path: Path, *, intent_id: str, owner: str, target: Path | None, branch: str | None,
+    repository_path: Path,
+    *,
+    intent_id: str,
+    owner: str,
+    target: Path | None,
+    branch: str | None,
 ) -> dict[str, Any]:
     """Observe one unchanged preparing candidate without reallocating or granting a lease."""
     from .integration_retry import _sources
@@ -1031,18 +1045,41 @@ def _reuse_integration_claim(
             raise ControllerError("INTENT_NOT_QUEUED", "intent has no reusable preparing candidate")
         if intent.owner != owner:
             raise ControllerError("OWNER_MISMATCH", "integration intent owner does not match")
-        items = [item for item in repository.worktrees
-                 if snapshot.bindings.get(item.key) == intent.allocation_id]
+        items = [
+            item
+            for item in repository.worktrees
+            if snapshot.bindings.get(item.key) == intent.allocation_id
+        ]
         if len(items) != 1:
-            raise ControllerError("INTEGRATION_INTENT_MISMATCH", "claimed candidate registration changed")
+            raise ControllerError(
+                "INTEGRATION_INTENT_MISMATCH", "claimed candidate registration changed"
+            )
         item = items[0]
         _, record = _managed_record(repository, snapshot, item.path)
-        if ((target is not None and target.expanduser().absolute() != item.path)
-                or (branch is not None and branch != item.branch)
-                or record.base_commit != intent.base_main_oid
-                or (record.task_key, record.authority_key, record.module, record.owner, record.role, record.lifecycle)
-                != (intent.task_key, intent.authority_key, intent.module, owner, "integration", "ACTIVE")):
-            raise ControllerError("INTEGRATION_INTENT_MISMATCH", "claim differs from its bound candidate")
+        if (
+            (target is not None and target.expanduser().absolute() != item.path)
+            or (branch is not None and branch != item.branch)
+            or record.base_commit != intent.base_main_oid
+            or (
+                record.task_key,
+                record.authority_key,
+                record.module,
+                record.owner,
+                record.role,
+                record.lifecycle,
+            )
+            != (
+                intent.task_key,
+                intent.authority_key,
+                intent.module,
+                owner,
+                "integration",
+                "ACTIVE",
+            )
+        ):
+            raise ControllerError(
+                "INTEGRATION_INTENT_MISMATCH", "claim differs from its bound candidate"
+            )
         if item.detached or not item.clean or item.head != intent.candidate_oid:
             raise ControllerError("CANDIDATE_IDENTITY_MISMATCH", "claimed candidate changed")
         event = intent.history[-1] if intent.history else {}
@@ -1062,12 +1099,16 @@ def _reuse_integration_claim(
         if issues:
             raise ControllerError(issues[0]["code"], issues[0]["message"])
         if conflicts(store, allocation=record.allocation_id, target=item.path):
-            raise ControllerError("INTERRUPTED_TRANSACTION", "candidate has unresolved lifecycle effects")
+            raise ControllerError(
+                "INTERRUPTED_TRANSACTION", "candidate has unresolved lifecycle effects"
+            )
         _sources(repository, snapshot, store, intent, require_idle=False)
     payload = compact_status(repository_path, command="integration-claim", target=item.path)
     payload["command"] = "integration-claim"
     payload["decision"] = {
-        "code": "INTEGRATION_CONFLICT_CLAIMED" if pending_merge else "INTEGRATION_CANDIDATE_CLAIMED",
+        "code": "INTEGRATION_CONFLICT_CLAIMED"
+        if pending_merge
+        else "INTEGRATION_CANDIDATE_CLAIMED",
         "reason": "existing unchanged preparing candidate retained",
         "pending_merge_source": intent.source_handoffs[0] if pending_merge else None,
         **_intent_payload(intent),
@@ -1109,8 +1150,7 @@ def _resume_integration_acquire(
         allocation = journal.get("allocation_id")
         record = snapshot.records.get(allocation)
         items = [
-            item for item in repository.worktrees
-            if snapshot.bindings.get(item.key) == allocation
+            item for item in repository.worktrees if snapshot.bindings.get(item.key) == allocation
         ]
         if (
             journal.get("transaction_id") != path.stem
@@ -1194,7 +1234,9 @@ def claim_integration(
     resolve_conflicts: bool = False,
 ) -> dict[str, Any]:
     if resolve_conflicts and intent_id is None:
-        raise ControllerError("MISSING_INTENT", "explicit conflict resolution needs an exact intent")
+        raise ControllerError(
+            "MISSING_INTENT", "explicit conflict resolution needs an exact intent"
+        )
     repository = inventory(repository_path)
     store = MetadataStore(repository.common_dir)
     snapshot = store.load()
@@ -1209,10 +1251,13 @@ def claim_integration(
             snapshot = store.load()
             requested = snapshot.integration_intents[intent_id]
         if requested is not None and requested.state == "PREPARING_INTEGRATION":
-            return _reuse_integration_claim(repository_path, intent_id=intent_id, owner=owner,
-                                           target=target, branch=branch)
+            return _reuse_integration_claim(
+                repository_path, intent_id=intent_id, owner=owner, target=target, branch=branch
+            )
         if requested is not None and requested.state == "WAITING_SCOPE":
-            blocker = _blocking_scope_intent(snapshot, requested, repository_path=repository.canonical_path)
+            blocker = _blocking_scope_intent(
+                snapshot, requested, repository_path=repository.canonical_path
+            )
             if blocker is not None:
                 return _queue_wait_decision(
                     repository_path,
@@ -1296,7 +1341,9 @@ def claim_integration(
             raise
         if resolve_conflicts:
             if len(intent.source_handoffs) != 1:
-                raise ControllerError("UNSUPPORTED_CONFLICT", "resolve one frozen source at a time") from exc
+                raise ControllerError(
+                    "UNSUPPORTED_CONFLICT", "resolve one frozen source at a time"
+                ) from exc
             pending_merge = True
             candidate_oid = base_main_oid
         else:
@@ -1309,7 +1356,8 @@ def claim_integration(
             module=intent.module,
             role="integration",
             owner=intent.owner,
-            branch=branch or (
+            branch=branch
+            or (
                 f"integration/{intent.task_key}"
                 + (f"-retry-{intent.attempt}" if intent.attempt > 1 else "")
             ),
@@ -1322,8 +1370,13 @@ def claim_integration(
         )
     except ControllerError as exc:
         if exc.code == "INTENT_NOT_QUEUED":
-            return _reuse_integration_claim(repository_path, intent_id=intent.intent_id, owner=owner,
-                                           target=target, branch=branch)
+            return _reuse_integration_claim(
+                repository_path,
+                intent_id=intent.intent_id,
+                owner=owner,
+                target=target,
+                branch=branch,
+            )
         if exc.code in {"BLOCK_INTEGRATION_SLOT", "BLOCK_BUDGET"}:
             return _queue_wait_decision(repository_path, intent, str(exc))
         if exc.code == "WAITING_SCOPE":
@@ -1350,7 +1403,9 @@ def claim_integration(
         acquired["decision"].update(_intent_payload(current))
         return acquired
     acquired["decision"] = {
-        "code": "INTEGRATION_CONFLICT_CLAIMED" if pending_merge else "INTEGRATION_CANDIDATE_CLAIMED",
+        "code": "INTEGRATION_CONFLICT_CLAIMED"
+        if pending_merge
+        else "INTEGRATION_CANDIDATE_CLAIMED",
         "reason": "frozen intent acquired a physical candidate slot",
         "pending_merge_source": intent.source_handoffs[0] if pending_merge else None,
         **_intent_payload(current),
@@ -1359,7 +1414,10 @@ def claim_integration(
 
 
 def _record_claim_conflict(
-    repository_path: Path, intent: IntegrationIntent, base_main_oid: str, exc: ControllerError,
+    repository_path: Path,
+    intent: IntegrationIntent,
+    base_main_oid: str,
+    exc: ControllerError,
 ) -> dict[str, Any]:
     store = MetadataStore(inventory(repository_path).common_dir)
     with store.lock(exclusive=True):
@@ -1368,8 +1426,11 @@ def _record_claim_conflict(
         if current is None or current.state != "QUEUED" or current.updated_at != intent.updated_at:
             raise ControllerError("BLOCK_DRIFT", "integration intent changed during claim") from exc
         intent = _updated_intent(
-            current, "INTEGRATION_CONFLICT_BLOCKED", state="ATTENTION_REQUIRED",
-            base_main_oid=base_main_oid, blocked_reason=str(exc),
+            current,
+            "INTEGRATION_CONFLICT_BLOCKED",
+            state="ATTENTION_REQUIRED",
+            base_main_oid=base_main_oid,
+            blocked_reason=str(exc),
         )
         store.replace_integration_intent(intent)
         _emit_lifecycle_event(store, snapshot.repository_id, intent, "ATTENTION_REQUIRED")
@@ -1498,7 +1559,10 @@ def reconcile_integration_intents(
                 continue
             if (
                 current.state == "WAITING_SCOPE"
-                and _blocking_scope_intent(current_snapshot, current, repository_path=repository.canonical_path) is None
+                and _blocking_scope_intent(
+                    current_snapshot, current, repository_path=repository.canonical_path
+                )
+                is None
             ):
                 promoted.append(current.intent_id)
                 if not dry_run:
@@ -1711,14 +1775,16 @@ def acquire_when_free(
         if payload["decision"]["code"] == "RESOURCE_WAIT":
             if time.monotonic() >= deadline:
                 payload["command"] = "acquire-when-free"
-                payload["decision"].update({
-                    "wait_expired": True,
-                    "reason": "local wait expired; resource request remains queued",
-                    "attempts": attempts,
-                    "waited_seconds": round(
-                        deadline_seconds - max(deadline - time.monotonic(), 0.0), 3
-                    ),
-                })
+                payload["decision"].update(
+                    {
+                        "wait_expired": True,
+                        "reason": "local wait expired; resource request remains queued",
+                        "attempts": attempts,
+                        "waited_seconds": round(
+                            deadline_seconds - max(deadline - time.monotonic(), 0.0), 3
+                        ),
+                    }
+                )
                 return payload
             time.sleep(max(min(poll_seconds, deadline - time.monotonic()), 0.0))
             continue
@@ -1801,21 +1867,35 @@ def acquire_across(
 
     from .resource_admission import AdmissionLedger, prepare_request
 
-    dynamic = [load_policy(inventory(Path(request["repository"])).canonical_path).resource_admission for request in ordered]
+    dynamic = [
+        load_policy(inventory(Path(request["repository"])).canonical_path).resource_admission
+        for request in ordered
+    ]
     if any(dynamic):
         if not all(dynamic):
-            raise ControllerError("RESOURCE_ADMISSION_UNSUPPORTED", "atomic host admission requires compatible policies in every repository")
+            raise ControllerError(
+                "RESOURCE_ADMISSION_UNSUPPORTED",
+                "atomic host admission requires compatible policies in every repository",
+            )
         resource_requests = []
         for request in ordered:
             arguments = {key: request[key] for key in required if key != "repository"}
-            arguments.update(target=request.get("target"), scope_paths=tuple(request.get("scope_paths", ())))
+            arguments.update(
+                target=request.get("target"), scope_paths=tuple(request.get("scope_paths", ()))
+            )
             resource_requests.append(prepare_request(Path(request["repository"]), arguments))
         reservation = AdmissionLedger().reserve(resource_requests)
         if reservation["blockers"]:
-            return {"schema_version": SCHEMA_VERSION, "command": "acquire-across", "errors": [],
-                    "decision": {**reservation, "queued": True, "acquired": [], "rolled_back": []}}
-        ordered = [{"repository": original["repository"], **frozen["arguments"]}
-                   for original, frozen in zip(ordered, resource_requests, strict=True)]
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "command": "acquire-across",
+                "errors": [],
+                "decision": {**reservation, "queued": True, "acquired": [], "rolled_back": []},
+            }
+        ordered = [
+            {"repository": original["repository"], **frozen["arguments"]}
+            for original, frozen in zip(ordered, resource_requests, strict=True)
+        ]
 
     acquired: list[dict[str, Any]] = []
     for request in ordered:
@@ -1833,7 +1913,9 @@ def acquire_across(
                 scope_paths=tuple(request.get("scope_paths", ())),
             )["decision"]
             if decision["code"] not in {"ACQUIRED", "REUSE"}:
-                raise ControllerError(decision["code"], decision.get("reason", "checkout admission refused"))
+                raise ControllerError(
+                    decision["code"], decision.get("reason", "checkout admission refused")
+                )
         except Exception as refused:
             rolled_back = _roll_back_across(acquired)
             code = refused.code if isinstance(refused, ControllerError) else "INVALID_REQUEST"
@@ -1938,7 +2020,9 @@ def _acquire_once(
     observe: bool = True,
 ) -> dict[str, Any]:
     if pending_merge and (role != "integration" or integration_intent_id is None):
-        raise ControllerError("INVALID_INTENT", "pending merge requires a queued integration intent")
+        raise ControllerError(
+            "INVALID_INTENT", "pending merge requires a queued integration intent"
+        )
     if TASK_KEY_PATTERN.fullmatch(task_key) is None:
         raise ControllerError("INVALID_TASK_KEY", "task_key is not safe for a worktree path")
     if role not in FEATURE_AUTHORITY_ROLES | {"integration"} | RECOVERY_ROLES:
@@ -2004,7 +2088,9 @@ def _acquire_once(
                 )
             normalized_sources = intent.source_allocations
             normalized_scopes = intent.scope_paths
-            blocker = _blocking_scope_intent(snapshot, intent, repository_path=repository.canonical_path)
+            blocker = _blocking_scope_intent(
+                snapshot, intent, repository_path=repository.canonical_path
+            )
             if blocker is not None:
                 raise ControllerError(
                     "WAITING_SCOPE", f"scope overlaps earlier intent {blocker.intent_id}"
@@ -2014,15 +2100,24 @@ def _acquire_once(
 
                 _sources(repository, snapshot, store, intent)
                 if len(intent.source_handoffs) != 1 or base_oid != lineage_base_commit:
-                    raise ControllerError("UNSUPPORTED_CONFLICT", "pending merge requires one source and exact main base")
+                    raise ControllerError(
+                        "UNSUPPORTED_CONFLICT",
+                        "pending merge requires one source and exact main base",
+                    )
                 try:
-                    build_integration_candidate(repository.canonical_path, base_oid,
-                                                intent.source_handoffs, task_key=task_key)
+                    build_integration_candidate(
+                        repository.canonical_path,
+                        base_oid,
+                        intent.source_handoffs,
+                        task_key=task_key,
+                    )
                 except ControllerError as exc:
                     if exc.code != "INTEGRATION_CONFLICT":
                         raise
                 else:
-                    raise ControllerError("CONFLICT_NOT_PRESENT", "normal preparation can merge these sources")
+                    raise ControllerError(
+                        "CONFLICT_NOT_PRESENT", "normal preparation can merge these sources"
+                    )
         resolved_sources = list(normalized_sources)
         for source_handoff in source_handoffs:
             handoff_oid = resolve_commit(repository.canonical_path, source_handoff)
@@ -2079,9 +2174,13 @@ def _acquire_once(
                     "INTEGRATION_BASE_DIVERGED",
                     "candidate revision does not contain the selected main base",
                 )
-            if intent is not None and not pending_merge and any(
-                not is_ancestor(repository.canonical_path, source_head, base_oid)
-                for source_head in source_heads
+            if (
+                intent is not None
+                and not pending_merge
+                and any(
+                    not is_ancestor(repository.canonical_path, source_head, base_oid)
+                    for source_head in source_heads
+                )
             ):
                 raise ControllerError(
                     "INTEGRATION_SOURCE_MISSING",
@@ -2126,33 +2225,62 @@ def _acquire_once(
         if policy.resource_admission:
             from .resource_admission import AdmissionLedger, allocation_request
 
-            resource_request = allocation_request(repository, repository_id, policy, target=target_path,
-                base_oid=base_oid, arguments={"task_key": task_key, "authority_key": authority_key,
-                    "module": module, "role": role, "owner": owner, "branch": branch,
-                    "base_ref": base_oid, "target": str(target_path), "scope_paths": scope_paths,
-                    "source_allocations": source_allocations, "source_handoffs": source_handoffs,
-                    "external_bindings": external_bindings, "integration_intent_id": integration_intent_id,
+            resource_request = allocation_request(
+                repository,
+                repository_id,
+                policy,
+                target=target_path,
+                base_oid=base_oid,
+                arguments={
+                    "task_key": task_key,
+                    "authority_key": authority_key,
+                    "module": module,
+                    "role": role,
+                    "owner": owner,
+                    "branch": branch,
+                    "base_ref": base_oid,
+                    "target": str(target_path),
+                    "scope_paths": scope_paths,
+                    "source_allocations": source_allocations,
+                    "source_handoffs": source_handoffs,
+                    "external_bindings": external_bindings,
+                    "integration_intent_id": integration_intent_id,
                     "lineage_base_commit": lineage_base_commit,
-                    **({"pending_merge": True} if pending_merge else {})})
+                    **({"pending_merge": True} if pending_merge else {}),
+                },
+            )
             integration_sources: tuple[str, ...] = ()
-            if (intent is not None and source_allocations == intent.source_allocations and not source_handoffs
-                    and any(snapshot.records[allocation].authority_key == intent.authority_key
-                            for allocation in intent.source_allocations)):
+            if (
+                intent is not None
+                and source_allocations == intent.source_allocations
+                and not source_handoffs
+                and any(
+                    snapshot.records[allocation].authority_key == intent.authority_key
+                    for allocation in intent.source_allocations
+                )
+            ):
                 from .integration_retry import _sources
 
                 # The same frozen-source verifier used by controlled retry proves
                 # this exception before taking the host lock. Requests and their
                 # durable fingerprints retain their existing shape.
                 integration_sources = tuple(_sources(repository, snapshot, store, intent))
-            reservation = AdmissionLedger().reserve([resource_request], integration_sources=integration_sources)
+            reservation = AdmissionLedger().reserve(
+                [resource_request], integration_sources=integration_sources
+            )
             if reservation["blockers"]:
                 # We already hold the repository's exclusive lock. status()
                 # would attempt a second shared lock and deadlock this waiter.
                 payload = envelope("acquire")
-                payload["repository"] = {"repository_id": repository_id,
-                                         "canonical_path": str(repository.canonical_path)}
-                payload["decision"] = {**reservation, "queued": True,
-                    "reason": "resource request persisted; no allocation or writer acquired"}
+                payload["repository"] = {
+                    "repository_id": repository_id,
+                    "canonical_path": str(repository.canonical_path),
+                }
+                payload["decision"] = {
+                    **reservation,
+                    "queued": True,
+                    "reason": "resource request persisted; no allocation or writer acquired",
+                }
                 return payload
         record = new_record(
             task_key=task_key,
@@ -2183,8 +2311,9 @@ def _acquire_once(
             integration_pending_merge=pending_merge,
         )
         if resource_request is not None:
-            AdmissionLedger().bind(resource_request, transaction_id=transaction_id,
-                                   allocation_id=record.allocation_id)
+            AdmissionLedger().bind(
+                resource_request, transaction_id=transaction_id, allocation_id=record.allocation_id
+            )
         try:
             store.write_transaction(transaction_id, journal)
         except (ControllerError, OSError):
@@ -2240,8 +2369,11 @@ def _acquire_once(
                 blocked_reason=None,
             )
             if pending_merge:
-                event = {**intent.history[-1], "pending_merge_source": intent.source_handoffs[0],
-                         "pending_merge_base": base_oid}
+                event = {
+                    **intent.history[-1],
+                    "pending_merge_source": intent.source_handoffs[0],
+                    "pending_merge_base": base_oid,
+                }
                 intent = replace(intent, history=(*intent.history[:-1], event))
             store.replace_integration_intent(intent)
             _emit_lifecycle_event(store, repository_id, intent, "PREPARE_SLOT_GRANTED")
@@ -2300,12 +2432,21 @@ def park(
         _cas(record, expected_record_version, expected_allocation_id)
         if checkpoint_id is not None:
             if not re.fullmatch(r"(?:art_|sha256:)[0-9a-f]{64}", checkpoint_id):
-                raise ControllerError("INVALID_CHECKPOINT", "a content-addressed Task checkpoint reference is required")
+                raise ControllerError(
+                    "INVALID_CHECKPOINT",
+                    "a content-addressed Task checkpoint reference is required",
+                )
             if checkpoint_head != item.head:
-                raise ControllerError("CHECKPOINT_HEAD_MISMATCH", "checkpoint HEAD differs from this checkout")
+                raise ControllerError(
+                    "CHECKPOINT_HEAD_MISMATCH", "checkpoint HEAD differs from this checkout"
+                )
         elif checkpoint_head is not None or waiting_on is not None:
-            raise ControllerError("INVALID_CHECKPOINT", "checkpoint identity is required for dependency waiting")
-        if waiting_on is not None and (not waiting_on.strip() or len(waiting_on) > 2000 or "\x00" in waiting_on):
+            raise ControllerError(
+                "INVALID_CHECKPOINT", "checkpoint identity is required for dependency waiting"
+            )
+        if waiting_on is not None and (
+            not waiting_on.strip() or len(waiting_on) > 2000 or "\x00" in waiting_on
+        ):
             raise ControllerError("INVALID_CHECKPOINT", "a bounded dependency reason is required")
         policy = load_policy(repository.canonical_path)
         if policy.retained_slots < 1:
@@ -2319,17 +2460,23 @@ def park(
             raise ControllerError(
                 "INVALID_ROLE", "only feature or audit allocations occupy the writer pool"
             )
-        if record.lifecycle != "ACTIVE" and not (record.lifecycle == "RETAINED" and checkpoint_id is not None):
+        if record.lifecycle != "ACTIVE" and not (
+            record.lifecycle == "RETAINED" and checkpoint_id is not None
+        ):
             raise ControllerError(
                 "INVALID_LIFECYCLE", f"lifecycle {record.lifecycle} cannot be parked"
             )
         if record.owner != owner:
             raise ControllerError("OWNER_MISMATCH", "park owner does not match current owner")
         if record.lifecycle == "RETAINED" and record.allocation_id in snapshot.writer_leases:
-            raise ControllerError("WRITER_LEASE_PRESENT", "a new writer blocks checkpoint settlement")
+            raise ControllerError(
+                "WRITER_LEASE_PRESENT", "a new writer blocks checkpoint settlement"
+            )
         # Terminal hooks may have released an older lease before reaching this lock.
         # A new lease does not change record CAS, so check it in the parking mutation.
-        if (require_no_writer_lease or checkpoint_id is not None) and record.allocation_id in snapshot.writer_leases:
+        if (
+            require_no_writer_lease or checkpoint_id is not None
+        ) and record.allocation_id in snapshot.writer_leases:
             raise ControllerError("WRITER_LEASE_PRESENT", "writer still owns the allocation")
         if item.detached:
             raise ControllerError("DETACHED_WORKTREE", "detached worktree cannot be parked")
@@ -2360,12 +2507,18 @@ def park(
         )
         updated = _updated_record(record, "PARKED", lifecycle="RETAINED")
         if checkpoint_id is not None:
-            checkpoint = {"artifact_id": checkpoint_id, "head": item.head,
-                          "waiting_on": waiting_on, "owner": owner,
-                          "attribution": "owner_attested_task_checkpoint",
-                          "task_completed": False}
-            updated = replace(updated, history=(*updated.history[:-1],
-                              {**updated.history[-1], "checkpoint": checkpoint}))
+            checkpoint = {
+                "artifact_id": checkpoint_id,
+                "head": item.head,
+                "waiting_on": waiting_on,
+                "owner": owner,
+                "attribution": "owner_attested_task_checkpoint",
+                "task_completed": False,
+            }
+            updated = replace(
+                updated,
+                history=(*updated.history[:-1], {**updated.history[-1], "checkpoint": checkpoint}),
+            )
         store.replace_record(updated)
         store.remove_writer_lease(record.allocation_id)
     payload = compact_status(repository_path, command="park", target=target)
@@ -2408,7 +2561,9 @@ def complete_no_change(
         item, record = _managed_record(repository, snapshot, target)
         _cas(record, expected_record_version, expected_allocation_id)
         if require_no_writer_lease and record.allocation_id in snapshot.writer_leases:
-            raise ControllerError("WRITER_LEASE_PRESENT", "end the exact writer before task completion")
+            raise ControllerError(
+                "WRITER_LEASE_PRESENT", "end the exact writer before task completion"
+            )
         policy = load_policy(repository.canonical_path)
         if policy.retained_slots < 1:
             raise ControllerError(
@@ -2475,16 +2630,28 @@ def complete_no_change(
                 )
         from .source_cleanup import verify_completed
 
-        if _release_transaction(store, target_path=str(item.path), allocation_id=record.allocation_id):
-            raise ControllerError("INTERRUPTED_TRANSACTION", "pending transaction blocks completion")
+        if _release_transaction(
+            store, target_path=str(item.path), allocation_id=record.allocation_id
+        ):
+            raise ControllerError(
+                "INTERRUPTED_TRANSACTION", "pending transaction blocks completion"
+            )
         archived_source = verify_completed(store, item, record)
         if archived_source and not preserve_only:
-            raise ControllerError("PRESERVED_CLOSE_REQUIRED", "archived work requires close-preserved; cleanup is not task completion")
+            raise ControllerError(
+                "PRESERVED_CLOSE_REQUIRED",
+                "archived work requires close-preserved; cleanup is not task completion",
+            )
         if preserve_only and not archived_source:
-            raise ControllerError("MISSING_PRESERVATION_EVIDENCE", "close-preserved requires verified source preservation and cleanup")
+            raise ControllerError(
+                "MISSING_PRESERVATION_EVIDENCE",
+                "close-preserved requires verified source preservation and cleanup",
+            )
         if preserve_only:
             if record.allocation_id in snapshot.writer_leases:
-                raise ControllerError("WRITER_LEASE_PRESENT", "writer still owns the preserved allocation")
+                raise ControllerError(
+                    "WRITER_LEASE_PRESENT", "writer still owns the preserved allocation"
+                )
             blockers = _typed_runtime_blockers(_typed_runtime_evidence(item, record, snapshot))
             if blockers:
                 raise ControllerError(blockers[0]["code"], blockers[0]["message"])
@@ -2523,14 +2690,24 @@ def complete_no_change(
                 contract=NO_CHANGE_CONTRACT,
                 target_path=str(item.path),
                 before_record=record_to_dict(record),
-                completion_event=_updated_record(record, close_state, lifecycle=close_state).history[-1],
+                completion_event=_updated_record(
+                    record, close_state, lifecycle=close_state
+                ).history[-1],
                 preservation_cleanup_receipts=cleanup_receipts(
-                    store, item, record, snapshot.repository_id,
+                    store,
+                    item,
+                    record,
+                    snapshot.repository_id,
                 ),
             )
-            completion_ref = {"receipt_id": receipt_id, **write(
-                store.completion_receipts_dir, f"{receipt_id}.json", receipt,
-            )}
+            completion_ref = {
+                "receipt_id": receipt_id,
+                **write(
+                    store.completion_receipts_dir,
+                    f"{receipt_id}.json",
+                    receipt,
+                ),
+            }
         _cancel_release_intents(
             store,
             snapshot,
@@ -2538,14 +2715,28 @@ def complete_no_change(
             event="RECORD_CHANGED",
             blocker=close_state,
         )
-        updated = _updated_record(record, "PRESERVED_SOURCE_CLOSED" if preserve_only else close_state, lifecycle=close_state)
+        updated = _updated_record(
+            record,
+            "PRESERVED_SOURCE_CLOSED" if preserve_only else close_state,
+            lifecycle=close_state,
+        )
         if preserve_only:
-            updated = replace(updated, history=(*updated.history[:-1],
-                {**updated.history[-1], "preservation_closeout_receipt_id": receipt_id}))
+            updated = replace(
+                updated,
+                history=(
+                    *updated.history[:-1],
+                    {**updated.history[-1], "preservation_closeout_receipt_id": receipt_id},
+                ),
+            )
         else:
-            updated = replace(updated, last_reviewed_at=receipt["completion_event"]["at"],
-                history=(*updated.history[:-1],
-                {**receipt["completion_event"], "no_change_completion_ref": completion_ref}))
+            updated = replace(
+                updated,
+                last_reviewed_at=receipt["completion_event"]["at"],
+                history=(
+                    *updated.history[:-1],
+                    {**receipt["completion_event"], "no_change_completion_ref": completion_ref},
+                ),
+            )
         store.replace_record(updated)
     payload = compact_status(
         repository_path,
@@ -2555,7 +2746,9 @@ def complete_no_change(
     payload["command"] = "close-preserved" if preserve_only else "complete-no-change"
     payload["decision"] = {
         "code": close_state,
-        "reason": "preserved work closed without asserting business completion" if preserve_only else "no task-produced commit or uncommitted result; completion receipt recorded",
+        "reason": "preserved work closed without asserting business completion"
+        if preserve_only
+        else "no task-produced commit or uncommitted result; completion receipt recorded",
         "task_completed": not preserve_only,
         "allocation_id": updated.allocation_id,
         "record_version": updated.record_version,
@@ -2566,27 +2759,51 @@ def complete_no_change(
     return payload
 
 
-def close_preserved(repository_path: Path, *, target: Path, expected_record_version: int,
-                    owner: str) -> dict[str, Any]:
-    return complete_no_change(repository_path, target=target,
-        expected_record_version=expected_record_version, owner=owner, preserve_only=True)
+def close_preserved(
+    repository_path: Path, *, target: Path, expected_record_version: int, owner: str
+) -> dict[str, Any]:
+    return complete_no_change(
+        repository_path,
+        target=target,
+        expected_record_version=expected_record_version,
+        owner=owner,
+        preserve_only=True,
+    )
 
 
-def _verify_preserved_closeout(store: MetadataStore, item: WorktreeGitState,
-                             record: MetadataRecord, archived_source: list[dict],
-                             repository_id: str | None) -> None:
-    identities = [event["preservation_closeout_receipt_id"] for event in record.history
-                  if event.get("event") == "PRESERVED_SOURCE_CLOSED"
-                  and event.get("preservation_closeout_receipt_id")]
+def _verify_preserved_closeout(
+    store: MetadataStore,
+    item: WorktreeGitState,
+    record: MetadataRecord,
+    archived_source: list[dict],
+    repository_id: str | None,
+) -> None:
+    identities = [
+        event["preservation_closeout_receipt_id"]
+        for event in record.history
+        if event.get("event") == "PRESERVED_SOURCE_CLOSED"
+        and event.get("preservation_closeout_receipt_id")
+    ]
     if not archived_source or not identities:
-        raise ControllerError("MISSING_PRESERVATION_EVIDENCE", "preserved closure evidence is missing")
+        raise ControllerError(
+            "MISSING_PRESERVATION_EVIDENCE", "preserved closure evidence is missing"
+        )
     receipt = store._read_json(store.completion_receipts_dir / f"{identities[-1]}.json")
-    expected = {"kind": "preserved_closeout", "repository_id": repository_id,
-        "allocation_id": record.allocation_id, "owner": record.owner,
-        "authority_key": record.authority_key, "task_key": record.task_key,
-        "head": item.head, "branch": item.branch, "task_completed": False,
-        "source_cleanup_evidence": archived_source}
-    if receipt.get("task_completed") is not False or any(receipt.get(key) != value for key, value in expected.items()):
+    expected = {
+        "kind": "preserved_closeout",
+        "repository_id": repository_id,
+        "allocation_id": record.allocation_id,
+        "owner": record.owner,
+        "authority_key": record.authority_key,
+        "task_key": record.task_key,
+        "head": item.head,
+        "branch": item.branch,
+        "task_completed": False,
+        "source_cleanup_evidence": archived_source,
+    }
+    if receipt.get("task_completed") is not False or any(
+        receipt.get(key) != value for key, value in expected.items()
+    ):
         raise ControllerError("PRESERVATION_CLOSEOUT_DRIFT", "preserved closure identity changed")
 
 
@@ -2683,9 +2900,13 @@ def abort_integration(
 
         _, receipt_sha = read_evidence(store.completion_receipts_dir / f"{receipt_id}.json")
         history = list(updated.history)
-        history[-1] = {**history[-1], "abort_receipt": {
-            "receipt_id": receipt_id, "sha256": receipt_sha,
-        }}
+        history[-1] = {
+            **history[-1],
+            "abort_receipt": {
+                "receipt_id": receipt_id,
+                "sha256": receipt_sha,
+            },
+        }
         updated = replace(updated, history=tuple(history))
         store.replace_record(updated)
     payload = compact_status(repository_path, command="integration-abort", target=target)
@@ -2984,6 +3205,109 @@ def abandon_integration_intent(
     return payload
 
 
+def adopt_integration_intent(
+    repository_path: Path,
+    *,
+    intent_id: str,
+    expected_owner: str,
+    new_owner: str,
+    actor: str,
+    reason: str,
+) -> dict[str, Any]:
+    """Transfer an unfinished integration intent whose owning session is gone.
+
+    Every intent verb requires the exact owner string, so an intent whose session has
+    ended holds its queue position, its preparation slot and its scope claim forever, and
+    every later intent on the same paths waits behind it. Abandoning it would discard
+    verified work. This records an explicit ownership transfer by a named actor; the
+    frozen source, handoff, scope, queue position and any prepared or validated evidence
+    are kept unchanged. It is refused while the recorded owner still holds a live writer
+    lease, while publication is in progress, and for terminal intents.
+    """
+
+    previous = expected_owner.strip()
+    owner = new_owner.strip()
+    actor_name = actor.strip()
+    detail = reason.strip()
+    if not previous or not owner or not actor_name:
+        raise ControllerError("INVALID_OWNER", "adoption requires both owners and a named actor")
+    if not detail or len(detail) > 512:
+        raise ControllerError("INVALID_ABORT_REASON", "adoption reason must be short explicit text")
+    from .writer_lease import holder_is_live
+
+    repository_initial = inventory(repository_path)
+    store = MetadataStore(repository_initial.common_dir)
+    with store.lock(exclusive=True):
+        snapshot = store._load_unlocked()
+        intent = snapshot.integration_intents.get(intent_id)
+        if intent is None:
+            raise ControllerError("UNKNOWN_INTENT", "integration intent does not exist")
+        if intent.owner != previous:
+            raise ControllerError("OWNER_MISMATCH", "intent owner does not match")
+        if owner == previous:
+            raise ControllerError("OWNER_UNCHANGED", "intent already has this owner")
+        if _effective_intent_state(snapshot, intent) in TERMINAL_INTEGRATION_STATES:
+            raise ControllerError("INVALID_LIFECYCLE", "intent is already terminal")
+        if intent.state == "PUBLISHING" or (
+            snapshot.publication_lease is not None
+            and intent.allocation_id is not None
+            and snapshot.publication_lease.allocation_id == intent.allocation_id
+        ):
+            raise ControllerError("PUBLICATION_LEASE_HELD", "publication is in progress")
+        for lease in snapshot.writer_leases.values():
+            bound = intent.allocation_id is not None and lease.allocation_id == intent.allocation_id
+            if (lease.owner == previous or bound) and holder_is_live(lease.holder):
+                raise ControllerError(
+                    "OWNER_LIVE",
+                    "the recorded owner or the candidate still has a live writer; ask that session",
+                )
+        record = None
+        if intent.allocation_id is not None:
+            record = snapshot.records.get(intent.allocation_id)
+            if record is not None and record.lifecycle != "RELEASED":
+                if record.owner != previous:
+                    raise ControllerError(
+                        "OWNER_MISMATCH", "integration allocation owner does not match the intent"
+                    )
+                _cancel_release_intents(
+                    store,
+                    snapshot,
+                    record.allocation_id,
+                    event="RECORD_CHANGED",
+                    blocker="OWNER_ADOPTED",
+                )
+                record = _updated_record(record, "OWNER_ADOPTED", owner=owner)
+                store.replace_record(record)
+            else:
+                record = None
+        updated = _updated_intent(intent, "OWNER_ADOPTED", owner=owner)
+        entry = {
+            **updated.history[-1],
+            "previous_owner": previous,
+            "owner": owner,
+            "actor": actor_name,
+            "reason": detail,
+        }
+        updated = replace(updated, history=(*updated.history[:-1], entry))
+        store.replace_integration_intent(updated)
+    payload = compact_status(repository_path, command="integration-adopt")
+    payload["command"] = "integration-adopt"
+    payload["decision"] = {
+        "code": "INTEGRATION_OWNER_ADOPTED",
+        "reason": "intent ownership transferred; frozen evidence and queue position kept",
+        "intent_id": intent_id,
+        "state": updated.state,
+        "previous_owner": previous,
+        "owner": owner,
+        "actor": actor_name,
+        "adoption_reason": detail,
+        "allocation_id": record.allocation_id if record is not None else None,
+        "allocation_record_version": record.record_version if record is not None else None,
+        "queue_sequence": updated.queue_sequence,
+    }
+    return payload
+
+
 def reconcile_release_plans(
     repository_path: Path,
     *,
@@ -3026,7 +3350,11 @@ def reconcile_release_plans(
                 continue
             if plan_id in referenced_plans:
                 outcomes.append(
-                    {"plan_id": plan_id, "result": "KEPT", "reason": "referenced by durable release receipt"}
+                    {
+                        "plan_id": plan_id,
+                        "result": "KEPT",
+                        "reason": "referenced by durable release receipt",
+                    }
                 )
                 continue
             if not dry_run:
@@ -3195,7 +3523,9 @@ def handoff(
     if kind not in {"integration-ready", "preserved"}:
         raise ControllerError("INVALID_HANDOFF", "handoff kind is invalid")
     if scope_changed and scope_paths:
-        raise ControllerError("SCOPE_MISMATCH", "--scope-changed derives the scope; do not also pass --scope")
+        raise ControllerError(
+            "SCOPE_MISMATCH", "--scope-changed derives the scope; do not also pass --scope"
+        )
     repository_initial = inventory(repository_path)
     store = MetadataStore(repository_initial.common_dir)
     with store.lock(exclusive=True):
@@ -3206,7 +3536,9 @@ def handoff(
         if expected_owner is not None and record.owner != expected_owner:
             raise ControllerError("OWNER_MISMATCH", "handoff owner does not match")
         if require_no_writer_lease and record.allocation_id in snapshot.writer_leases:
-            raise ControllerError("WRITER_LEASE_PRESENT", "end the exact writer before task handoff")
+            raise ControllerError(
+                "WRITER_LEASE_PRESENT", "end the exact writer before task handoff"
+            )
         if record.lifecycle in {"QUARANTINED", "INTEGRATING", "PUBLISHED", "RELEASED"}:
             raise ControllerError(
                 "INVALID_LIFECYCLE", f"lifecycle {record.lifecycle} cannot be handed off"
@@ -3226,7 +3558,9 @@ def handoff(
         requested_scopes = normalize_scope_paths(scope_paths)
         unscoped_feature = record.role in FEATURE_AUTHORITY_ROLES and not record.scope_paths
         task_changes: tuple[str, ...] = ()
-        if unscoped_feature and (scope_changed or (kind == "integration-ready" and not requested_scopes)):
+        if unscoped_feature and (
+            scope_changed or (kind == "integration-ready" and not requested_scopes)
+        ):
             # The exact paths this task changed since its publication base, the same
             # attribution later scope checks use; nothing outside them is claimed.
             formal = publication_ref(item.path, load_policy(repository.canonical_path))
@@ -3236,7 +3570,8 @@ def handoff(
         if scope_changed:
             if not unscoped_feature:
                 raise ControllerError(
-                    "SCOPE_MISMATCH", "--scope-changed only records a scope for an unscoped feature task"
+                    "SCOPE_MISMATCH",
+                    "--scope-changed only records a scope for an unscoped feature task",
                 )
             if not task_changes:
                 raise ControllerError(
@@ -3278,10 +3613,13 @@ def handoff(
         if issues:
             issue = issues[0]
             if issue["code"] == "PATH_SCOPE_VIOLATION" and record.lifecycle == "ACTIVE":
-                raise ControllerError(issue["code"], (
-                    f"{issue['message']}: {issue['path']}; the owner can record it first with "
-                    "review --add-scope <path> --scope-reason <why> --expected-head <HEAD>"
-                ))
+                raise ControllerError(
+                    issue["code"],
+                    (
+                        f"{issue['message']}: {issue['path']}; the owner can record it first with "
+                        "review --add-scope <path> --scope-reason <why> --expected-head <HEAD>"
+                    ),
+                )
             raise ControllerError(issue["code"], issue["message"])
         lifecycle = "HANDOFF_READY" if kind == "integration-ready" else "PRESERVED"
         _cancel_release_intents(
@@ -3315,12 +3653,15 @@ def handoff(
     if unscoped_changes:
         # integration-enqueue refuses a source without a scope. Say so now, while the
         # same handoff can still be repeated with the exact changed paths.
-        payload["warnings"] = [*payload.get("warnings", []), _warning(
-            "MISSING_HANDOFF_SCOPE",
-            "changed work has no recorded scope; integration-enqueue will refuse it",
-            allocation_id=updated.allocation_id,
-            next_action="repeat handoff on this record with --scope-changed",
-        )]
+        payload["warnings"] = [
+            *payload.get("warnings", []),
+            _warning(
+                "MISSING_HANDOFF_SCOPE",
+                "changed work has no recorded scope; integration-enqueue will refuse it",
+                allocation_id=updated.allocation_id,
+                next_action="repeat handoff on this record with --scope-changed",
+            ),
+        ]
     return payload
 
 
@@ -3348,7 +3689,8 @@ def reopen(
             )
         if record.lifecycle not in {"HANDOFF_READY", "PRESERVED", "ARCHIVED"}:
             raise ControllerError(
-                "INVALID_LIFECYCLE", "reopen requires HANDOFF_READY, PRESERVED or ARCHIVED lifecycle"
+                "INVALID_LIFECYCLE",
+                "reopen requires HANDOFF_READY, PRESERVED or ARCHIVED lifecycle",
             )
         if not item.clean:
             raise ControllerError(
@@ -3388,10 +3730,11 @@ def reopen(
                     "IDENTITY_MISMATCH",
                     "drifted reopen requires the exact observed HEAD descending from the frozen handoff",
                 )
-            drift_detail = {"frozen_handoff_commit": record.handoff_commit, "observed_head": item.head}
-        elif not archived and (
-            not frozen_complete or record.handoff_commit != item.head
-        ):
+            drift_detail = {
+                "frozen_handoff_commit": record.handoff_commit,
+                "observed_head": item.head,
+            }
+        elif not archived and (not frozen_complete or record.handoff_commit != item.head):
             raise ControllerError(
                 "IDENTITY_MISMATCH", "reopen requires the exact frozen handoff identity"
             )
@@ -3401,17 +3744,21 @@ def reopen(
             from .writer_lease import check_writer_entitlement
 
             lease = snapshot.writer_leases.get(record.allocation_id)
-            effective_holder = holder if holder is not None else (
-                lease.holder if lease is not None else None
+            effective_holder = (
+                holder if holder is not None else (lease.holder if lease is not None else None)
             )
             try:
                 check_writer_entitlement(
-                    snapshot.repository_id, record, item.path, lease,
+                    snapshot.repository_id,
+                    record,
+                    item.path,
+                    lease,
                     effective_holder,
                 )
             except ControllerError as exc:
                 raise ControllerError(
-                    "EXTERNAL_BINDING", "reopen requires bindings owned by an exact current writer lease"
+                    "EXTERNAL_BINDING",
+                    "reopen requires bindings owned by an exact current writer lease",
                 ) from exc
         _cancel_release_intents(
             store,
@@ -3441,7 +3788,8 @@ def reopen(
         "code": "REOPENED",
         "reason": (
             "archive release authority invalidated; task remains retained"
-            if archived else "handoff evidence and pending release authority invalidated before new work"
+            if archived
+            else "handoff evidence and pending release authority invalidated before new work"
         ),
         "allocation_id": updated.allocation_id,
         "record_version": updated.record_version,
@@ -3468,8 +3816,12 @@ def update_external_binding(
         raise ControllerError("INVALID_BINDING", "binding identity is required")
     if action not in {"add", "remove", "transfer"}:
         raise ControllerError("INVALID_BINDING", "binding action is invalid")
-    if (recover_archived_codex_session and action != "remove"
-            or dry_run and not recover_archived_codex_session):
+    if (
+        recover_archived_codex_session
+        and action != "remove"
+        or dry_run
+        and not recover_archived_codex_session
+    ):
         raise ControllerError("INVALID_BINDING", "dry-run requires archived native removal")
     repository_initial = inventory(repository_path)
     store = MetadataStore(repository_initial.common_dir)
@@ -3498,80 +3850,131 @@ def update_external_binding(
             # Only the exact completed native receipt licenses an idempotent result.
             from . import cleanup_evidence
 
-            previous_path = (store.native_session_recoveries_dir
-                             / f"{record.allocation_id}-{record.record_version - 1}.json")
+            previous_path = (
+                store.native_session_recoveries_dir
+                / f"{record.allocation_id}-{record.record_version - 1}.json"
+            )
             previous, digest = cleanup_evidence.read(previous_path)
-            if (previous.get("allocation_id") != record.allocation_id
-                    or previous.get("owner") != owner or previous.get("binding") != binding_value):
-                raise ControllerError("NATIVE_SESSION_RECOVERY_REFUSED",
-                                      "no exact completed native removal receipt exists")
+            if (
+                previous.get("allocation_id") != record.allocation_id
+                or previous.get("owner") != owner
+                or previous.get("binding") != binding_value
+            ):
+                raise ControllerError(
+                    "NATIVE_SESSION_RECOVERY_REFUSED",
+                    "no exact completed native removal receipt exists",
+                )
             if not dry_run and declared is not None:
                 from .resource_admission import release_execution
 
                 release_execution(snapshot.repository_id, record.allocation_id, declared[1])
             payload = envelope("binding-remove")
-            payload["decision"] = {"code": "BINDING_REMOVED", "changed": False,
-                "allocation_id": record.allocation_id, "record_version": record.record_version,
-                "binding": binding_value, "native_recovery": {
-                    "path": str(previous_path), "sha256": digest}, "dry_run": dry_run}
+            payload["decision"] = {
+                "code": "BINDING_REMOVED",
+                "changed": False,
+                "allocation_id": record.allocation_id,
+                "record_version": record.record_version,
+                "binding": binding_value,
+                "native_recovery": {"path": str(previous_path), "sha256": digest},
+                "dry_run": dry_run,
+            }
             return payload
-        if action == "transfer" and (declared is None or binding_value not in bindings or holder_pid is None):
-            raise ControllerError("INVALID_RUNTIME_BINDING", "transfer requires its current typed source occupancy")
+        if action == "transfer" and (
+            declared is None or binding_value not in bindings or holder_pid is None
+        ):
+            raise ControllerError(
+                "INVALID_RUNTIME_BINDING", "transfer requires its current typed source occupancy"
+            )
         if declared is not None and action in {"add", "transfer"}:
             lease = snapshot.writer_leases.get(record.allocation_id)
-            if lease is None or declared[1] != lease.lease_id or not same_holder(declared[0], lease.holder) or not holder_is_live(declared[0]):
-                raise ControllerError("WRITER_LEASE_MISMATCH", "runtime registration requires its exact live writer holder")
+            if (
+                lease is None
+                or declared[1] != lease.lease_id
+                or not same_holder(declared[0], lease.holder)
+                or not holder_is_live(declared[0])
+            ):
+                raise ControllerError(
+                    "WRITER_LEASE_MISMATCH",
+                    "runtime registration requires its exact live writer holder",
+                )
         if action == "transfer":
             from dataclasses import asdict
 
             from .environment import verify_runtime_transfer
 
-            child = describe_holder(holder_pid, client_id=declared[0].client_id,
-                                    session_id=declared[0].session_id, run_id=declared[0].run_id)
+            child = describe_holder(
+                holder_pid,
+                client_id=declared[0].client_id,
+                session_id=declared[0].session_id,
+                run_id=declared[0].run_id,
+            )
             verify_runtime_transfer(declared[0], child)
             binding_value = RUNTIME_BINDING_PREFIX + json.dumps(
                 {"holder": asdict(child), "lease_id": declared[1], "kind": "background"},
-                sort_keys=True, separators=(",", ":"))
+                sort_keys=True,
+                separators=(",", ":"),
+            )
         if declared is not None and action == "remove":
             if recover_archived_codex_session:
                 from .native_session_recovery import observe_archived_session
 
                 if record.allocation_id in snapshot.writer_leases:
-                    raise ControllerError("NATIVE_SESSION_RECOVERY_REFUSED",
-                                          "release the exact writer lease before native recovery")
-                if json.loads(binding_value[len(RUNTIME_BINDING_PREFIX):])["kind"] != "agent":
-                    raise ControllerError("NATIVE_SESSION_RECOVERY_REFUSED",
-                                          "native recovery accepts only an agent binding")
+                    raise ControllerError(
+                        "NATIVE_SESSION_RECOVERY_REFUSED",
+                        "release the exact writer lease before native recovery",
+                    )
+                if json.loads(binding_value[len(RUNTIME_BINDING_PREFIX) :])["kind"] != "agent":
+                    raise ControllerError(
+                        "NATIVE_SESSION_RECOVERY_REFUSED",
+                        "native recovery accepts only an agent binding",
+                    )
                 native_recovery = observe_archived_session(_item.path, declared[0])
             else:
                 assert_runtime_clear(_item.path, (declared[0],))
         elif recover_archived_codex_session:
-            raise ControllerError("NATIVE_SESSION_RECOVERY_REFUSED",
-                                  "native recovery requires an exact typed agent binding")
+            raise ControllerError(
+                "NATIVE_SESSION_RECOVERY_REFUSED",
+                "native recovery requires an exact typed agent binding",
+            )
         if dry_run:
             payload = envelope("binding-remove")
-            payload["decision"] = {"code": "NATIVE_SESSION_RECOVERY_READY",
-                "allocation_id": record.allocation_id, "record_version": record.record_version,
-                "dry_run": True, "changed": False, "native_recovery": native_recovery}
+            payload["decision"] = {
+                "code": "NATIVE_SESSION_RECOVERY_READY",
+                "allocation_id": record.allocation_id,
+                "record_version": record.record_version,
+                "dry_run": True,
+                "changed": False,
+                "native_recovery": native_recovery,
+            }
             return payload
         if native_recovery is not None:
             from . import cleanup_evidence
 
             directory = store.native_session_recoveries_dir
             name = f"{record.allocation_id}-{record.record_version}.json"
-            expected = {"allocation_id": record.allocation_id,
-                        "record_version": record.record_version, "owner": owner,
-                        "binding": binding_value, "evidence": native_recovery}
+            expected = {
+                "allocation_id": record.allocation_id,
+                "record_version": record.record_version,
+                "owner": owner,
+                "binding": binding_value,
+                "evidence": native_recovery,
+            }
             if (directory / name).exists():
                 previous, digest = cleanup_evidence.read(directory / name)
                 stable = ("allocation_id", "record_version", "owner", "binding")
-                if (any(previous.get(key) != expected[key] for key in stable)
-                        or previous.get("evidence", {}).get("holder") != native_recovery["holder"]
-                        or any(previous.get("evidence", {}).get("native", {}).get(key)
-                               != native_recovery["native"][key] for key in (
-                                   "thread_id", "archived_rollout", "session_metadata_sha256"))):
-                    raise ControllerError("NATIVE_SESSION_RECOVERY_REFUSED",
-                                          "interrupted native removal evidence differs")
+                if (
+                    any(previous.get(key) != expected[key] for key in stable)
+                    or previous.get("evidence", {}).get("holder") != native_recovery["holder"]
+                    or any(
+                        previous.get("evidence", {}).get("native", {}).get(key)
+                        != native_recovery["native"][key]
+                        for key in ("thread_id", "archived_rollout", "session_metadata_sha256")
+                    )
+                ):
+                    raise ControllerError(
+                        "NATIVE_SESSION_RECOVERY_REFUSED",
+                        "interrupted native removal evidence differs",
+                    )
                 native_recovery = {"path": str(directory / name), "sha256": digest}
             else:
                 native_recovery = cleanup_evidence.write(directory, name, expected)
@@ -3585,8 +3988,13 @@ def update_external_binding(
 
                 # Reserve execution before publishing occupancy. A lost binding
                 # write is reconciled from this exact holder, without replaying it.
-                bind_execution(snapshot.repository_id, record.allocation_id, declared[0], declared[1],
-                               required=load_policy(repository.canonical_path).resource_admission)
+                bind_execution(
+                    snapshot.repository_id,
+                    record.allocation_id,
+                    declared[0],
+                    declared[1],
+                    required=load_policy(repository.canonical_path).resource_admission,
+                )
             if binding_value not in bindings:
                 bindings.append(binding_value)
                 changed = True
@@ -3624,7 +4032,11 @@ def update_external_binding(
     )
     payload["command"] = f"binding-{action}"
     payload["decision"] = {
-        "code": {"add": "BINDING_ADDED", "remove": "BINDING_REMOVED", "transfer": "BINDING_TRANSFERRED"}[action],
+        "code": {
+            "add": "BINDING_ADDED",
+            "remove": "BINDING_REMOVED",
+            "transfer": "BINDING_TRANSFERRED",
+        }[action],
         "reason": "active binding registry updated" if changed else "binding state already matched",
         "allocation_id": updated.allocation_id,
         "record_version": updated.record_version,
@@ -3660,7 +4072,9 @@ def release_own_runtime_binding(
     binding_value = binding.strip()
     declared = runtime_binding(binding_value)
     if declared is None:
-        raise ControllerError("INVALID_RUNTIME_BINDING", "self runtime cleanup requires a typed runtime binding")
+        raise ControllerError(
+            "INVALID_RUNTIME_BINDING", "self runtime cleanup requires a typed runtime binding"
+        )
     current = describe_holder(
         holder_pid,
         client_id=declared[0].client_id,
@@ -3668,9 +4082,13 @@ def release_own_runtime_binding(
         run_id=declared[0].run_id,
     )
     if not same_holder(declared[0], current):
-        raise ControllerError("RUNTIME_OCCUPIED", "self runtime binding identity no longer matches caller")
+        raise ControllerError(
+            "RUNTIME_OCCUPIED", "self runtime binding identity no longer matches caller"
+        )
     if live_descendant_exists(holder_pid):
-        raise ControllerError("RUNTIME_OCCUPIED", "child or background runtime process is still alive")
+        raise ControllerError(
+            "RUNTIME_OCCUPIED", "child or background runtime process is still alive"
+        )
 
     repository_initial = inventory(repository_path)
     store = MetadataStore(repository_initial.common_dir)
@@ -3685,7 +4103,9 @@ def release_own_runtime_binding(
         current_boot = boot_id()
         evidence = runtime_authority_evidence(item.path, holders=(current,))
         if any(row["pid"] not in ancestry for row in evidence["managed_references"]):
-            raise ControllerError("RUNTIME_OCCUPIED", "child or background runtime process is still alive")
+            raise ControllerError(
+                "RUNTIME_OCCUPIED", "child or background runtime process is still alive"
+            )
         if any(
             row["pid"] not in ancestry
             for row in (
@@ -3703,14 +4123,12 @@ def release_own_runtime_binding(
                 ticks = start_ticks(ref_pid)
             except ControllerError:
                 ticks = None
-            if (
-                ticks is None
-                or current.boot_id != current_boot
-                or ticks >= current.start_ticks
-            ):
+            if ticks is None or current.boot_id != current_boot or ticks >= current.start_ticks:
                 observed_users.append(reference)
         if observed_users:
-            raise ControllerError("RUNTIME_OCCUPIED", "target worktree still has active runtime users")
+            raise ControllerError(
+                "RUNTIME_OCCUPIED", "target worktree still has active runtime users"
+            )
         remaining_users = []
         for pid, cmd in paths_in_use(item.path):
             if pid in ancestry:
@@ -3719,14 +4137,12 @@ def release_own_runtime_binding(
                 ticks = start_ticks(pid)
             except ControllerError:
                 ticks = None
-            if (
-                ticks is None
-                or current.boot_id != current_boot
-                or ticks >= current.start_ticks
-            ):
+            if ticks is None or current.boot_id != current_boot or ticks >= current.start_ticks:
                 remaining_users.append((pid, cmd))
         if remaining_users:
-            raise ControllerError("RUNTIME_OCCUPIED", "target worktree still has active runtime users")
+            raise ControllerError(
+                "RUNTIME_OCCUPIED", "target worktree still has active runtime users"
+            )
         bindings = list(record.external_bindings)
         updated = record
         if binding_value in bindings:
@@ -3981,7 +4397,8 @@ def validate_integration(
             "INTEGRATION_VALIDATED",
             event_detail=(
                 {"prepared_receipt_id": receipt_id, "snapshot_review": snapshot_review}
-                if snapshot_review is not None else None
+                if snapshot_review is not None
+                else None
             ),
             lifecycle="HANDOFF_READY",
             handoff_commit=item.head,
@@ -4135,7 +4552,10 @@ def refresh_integration(
         )
     if initial_item.detached or not initial_item.clean or initial_item.branch is None:
         raise ControllerError("DIRTY_WORKTREE", "refresh requires a clean attached candidate")
-    if initial_item.head != initial_intent.candidate_oid or initial_record.task_commit != initial_item.head:
+    if (
+        initial_item.head != initial_intent.candidate_oid
+        or initial_record.task_commit != initial_item.head
+    ):
         raise ControllerError(
             "CANDIDATE_IDENTITY_MISMATCH",
             "candidate or validation evidence changed before refresh",
@@ -4901,11 +5321,7 @@ def register_disposable(
         "reproducible": reproducible,
         "creator": creator.strip(),
         "teardown_policy": teardown_policy,
-        **(
-            {"reproducible_check": reproducible_check}
-            if reproducible_check is not None
-            else {}
-        ),
+        **({"reproducible_check": reproducible_check} if reproducible_check is not None else {}),
     }
     return payload
 
@@ -4929,7 +5345,8 @@ def cleanup_disposable(
             raise ControllerError("OWNER_MISMATCH", "resource owner does not match")
         if record.lifecycle in {"RELEASED", "ARCHIVED"}:
             raise ControllerError(
-                "INVALID_LIFECYCLE", f"lifecycle {record.lifecycle} cannot clean disposable resource"
+                "INVALID_LIFECYCLE",
+                f"lifecycle {record.lifecycle} cannot clean disposable resource",
             )
         if record.allocation_id in snapshot.writer_leases:
             raise ControllerError(
@@ -4937,13 +5354,16 @@ def cleanup_disposable(
             )
         if record.external_bindings:
             raise ControllerError(
-                "EXTERNAL_BINDING", "clear external runtime bindings before cleaning disposable resource"
+                "EXTERNAL_BINDING",
+                "clear external runtime bindings before cleaning disposable resource",
             )
         from .disposable import safe_rmtree_nofollow
         from .transaction_scope import conflicts
         from .writer_lease import own_ancestry, paths_in_use
 
-        if conflicts(store, allocation=record.allocation_id, target=item.path, assume_serialized=True):
+        if conflicts(
+            store, allocation=record.allocation_id, target=item.path, assume_serialized=True
+        ):
             raise ControllerError(
                 "INTERRUPTED_TRANSACTION",
                 "resolve active transaction before cleaning disposable resource",
@@ -4976,7 +5396,9 @@ def cleanup_disposable(
                     "RESOURCE_IDENTITY_MISMATCH", "resource is not a recognizable Python venv"
                 )
             ancestry = own_ancestry()
-            active_users = [(pid, cmd) for pid, cmd in paths_in_use(absolute) if pid not in ancestry]
+            active_users = [
+                (pid, cmd) for pid, cmd in paths_in_use(absolute) if pid not in ancestry
+            ]
             if active_users:
                 raise ControllerError(
                     "RUNTIME_OCCUPIED", "disposable resource is still used by live processes"
@@ -5025,7 +5447,11 @@ def _typed_runtime_evidence(
     lease = snapshot.writer_leases.get(record.allocation_id)
     from .writer_lease import runtime_binding
 
-    holders = tuple(declared[0] for value in record.external_bindings if (declared := runtime_binding(value)) is not None)
+    holders = tuple(
+        declared[0]
+        for value in record.external_bindings
+        if (declared := runtime_binding(value)) is not None
+    )
     if lease:
         holders = (*holders, lease.holder)
     evidence = runtime_authority_evidence(item.path, holders=holders)
@@ -5159,7 +5585,10 @@ def _typed_cleanup_plan_locked(
         from .cleanup_recovery import original
 
         old, _ = original(store, recovery, target=item.path, allocation_id=record.allocation_id)
-        if "preservation_evidences" in old["plan"] or old["plan"]["contract"] == TYPED_RESOURCE_CONTRACT:
+        if (
+            "preservation_evidences" in old["plan"]
+            or old["plan"]["contract"] == TYPED_RESOURCE_CONTRACT
+        ):
             from . import multiple_cleanup_recovery as multi_recovery
 
             if recovery.get("contract") != multi_recovery.CONTRACT:
@@ -5189,7 +5618,10 @@ def _typed_cleanup_plan_locked(
             from .preserved_cleanup import completed_actions
 
             if str(uuid.UUID(cleanup_transaction_id)) != cleanup_transaction_id:
-                raise ControllerError("PRESERVATION_COVERAGE_INVALID", "canonical cleanup transaction identity required")
+                raise ControllerError(
+                    "PRESERVATION_COVERAGE_INVALID",
+                    "canonical cleanup transaction identity required",
+                )
             journal = store._read_json(store.transactions_dir / f"{cleanup_transaction_id}.json")
             cleanup_plan = journal["cleanup_plan"]
             bound_action = {
@@ -5204,31 +5636,53 @@ def _typed_cleanup_plan_locked(
             if (
                 journal.get("transaction_id") != cleanup_transaction_id
                 or journal.get("command") != "resource-clean"
-                or journal.get("phase") != "PREPARED" or journal.get("branch") != item.branch
-                or any(journal.get(key) != bound_action[key] for key in (
-                    "repository_id", "allocation_id", "target_path", "expected_head", "expected_record_version",
-                ))
+                or journal.get("phase") != "PREPARED"
+                or journal.get("branch") != item.branch
+                or any(
+                    journal.get(key) != bound_action[key]
+                    for key in (
+                        "repository_id",
+                        "allocation_id",
+                        "target_path",
+                        "expected_head",
+                        "expected_record_version",
+                    )
+                )
                 or any(cleanup_plan.get(key) != value for key, value in bound_action.items())
-                or cleanup_plan.get("plan_id") != _release_plan_id(
+                or cleanup_plan.get("plan_id")
+                != _release_plan_id(
                     {key: value for key, value in cleanup_plan.items() if key != "plan_id"}
                 )
-                or (original_completed_sources and cleanup_plan["hardlink_topology"] != original_topology)
+                or (
+                    original_completed_sources
+                    and cleanup_plan["hardlink_topology"] != original_topology
+                )
                 or [row["path"] for row in journal["actions"]] != cleanup_plan["cleanup_paths"]
                 or [row["path"] for row in journal["actions"] if row["status"] == "COMPLETED"]
-                != cleanup_plan["cleanup_paths"][:len(completed_action_evidence)]
+                != cleanup_plan["cleanup_paths"][: len(completed_action_evidence)]
             ):
-                raise ControllerError("PRESERVATION_COVERAGE_INVALID", "cleanup journal identity changed")
+                raise ControllerError(
+                    "PRESERVATION_COVERAGE_INVALID", "cleanup journal identity changed"
+                )
             completed_sources, preceding = completed_actions(
-                store, cleanup_transaction_id, completed_action_evidence,
+                store,
+                cleanup_transaction_id,
+                completed_action_evidence,
                 initial_topology=cleanup_plan["hardlink_topology"],
                 cleanup_paths=cleanup_plan["cleanup_paths"],
             )
             if source_topology is not None and preceding != source_topology:
                 raise ControllerError("PRESERVATION_COVERAGE_INVALID", "cleanup baseline changed")
-        elif completed_action_evidence or preservation_source_removed or preservation_sources_removed:
-            raise ControllerError("PRESERVATION_COVERAGE_INVALID", "source absence is not completion evidence")
+        elif (
+            completed_action_evidence or preservation_source_removed or preservation_sources_removed
+        ):
+            raise ControllerError(
+                "PRESERVATION_COVERAGE_INVALID", "source absence is not completion evidence"
+            )
         if set(preservation_sources_removed) != completed_sources:
-            raise ControllerError("PRESERVATION_COVERAGE_INVALID", "completed source list differs from proofs")
+            raise ControllerError(
+                "PRESERVATION_COVERAGE_INVALID", "completed source list differs from proofs"
+            )
         completed_sources.update(original_completed_sources)
         inputs = _preservation_inputs(
             preservation_receipt,
@@ -5243,7 +5697,8 @@ def _typed_cleanup_plan_locked(
             }
             if {(str(path), digest) for path, digest in inputs} != expected_inputs:
                 raise ControllerError(
-                    "PRESERVATION_COVERAGE_INVALID", "recovery requires the entire original proof set"
+                    "PRESERVATION_COVERAGE_INVALID",
+                    "recovery requires the entire original proof set",
                 )
         bound = {
             "repository_id": snapshot.repository_id,
@@ -5309,12 +5764,25 @@ def _typed_cleanup_plan_locked(
         from .build_preservation import generations
 
         build_preservations, _ = generations(
-            bound, record, topology=source_topology, completed=completed_sources,
-            completed_topology=(old["plan"]["hardlink_topology"] if original_completed_sources
-                                else cleanup_plan["hardlink_topology"] if cleanup_transaction_id else None),
+            bound,
+            record,
+            topology=source_topology,
+            completed=completed_sources,
+            completed_topology=(
+                old["plan"]["hardlink_topology"]
+                if original_completed_sources
+                else cleanup_plan["hardlink_topology"]
+                if cleanup_transaction_id
+                else None
+            ),
         )
-        if cleanup_transaction_id and build_preservations != cleanup_plan.get("build_preservation_evidences", []):
-            raise ControllerError("PRESERVATION_COVERAGE_INVALID", "build preservation baseline changed during cleanup")
+        if cleanup_transaction_id and build_preservations != cleanup_plan.get(
+            "build_preservation_evidences", []
+        ):
+            raise ControllerError(
+                "PRESERVATION_COVERAGE_INVALID",
+                "build preservation baseline changed during cleanup",
+            )
     except (ControllerError, OSError, ValueError, TypeError, KeyError) as exc:
         blockers.append(
             {
@@ -5336,13 +5804,15 @@ def _typed_cleanup_plan_locked(
             from .integration_cleanup import abort_evidence
 
             integration_abort_evidence = abort_evidence(store, snapshot, item, record)
-        elif ((record.lifecycle == "PUBLISHED" and record.role == "integration")
-              or (record.lifecycle == "NO_CHANGE_COMPLETED" and not archived_no_commit
-                  and record.history)):
+        elif (record.lifecycle == "PUBLISHED" and record.role == "integration") or (
+            record.lifecycle == "NO_CHANGE_COMPLETED" and not archived_no_commit and record.history
+        ):
             from .delivered_closeout import terminal_cleanup_evidence
 
             terminal_evidence = terminal_cleanup_evidence(store, snapshot, item, record)
-        elif (record.lifecycle != "HANDOFF_READY" and not archived_no_commit and not retained_cleanup) or record.role not in {
+        elif (
+            record.lifecycle != "HANDOFF_READY" and not archived_no_commit and not retained_cleanup
+        ) or record.role not in {
             "feature",
             "audit",
             "hotfix",
@@ -5364,7 +5834,9 @@ def _typed_cleanup_plan_locked(
             cleanup_recovery=recovery,
             allow_retained_cleanup=retained_cleanup,
             cleanup_transaction_id=cleanup_transaction_id,
-            allow_pending_typed_no_action=not check_transaction and cleanup_transaction_id is None and recovery is None,
+            allow_pending_typed_no_action=not check_transaction
+            and cleanup_transaction_id is None
+            and recovery is None,
             require_publication_receipt=False,
         )
         if record.allocation_id in snapshot.writer_leases:
@@ -5399,12 +5871,17 @@ def _typed_cleanup_plan_locked(
         runtime_evidence["scan_error"] = {"code": exc.code, "message": str(exc)}
         blockers.append({"code": exc.code, "message": str(exc)})
     for resource in resources:
-        if (aborted_integration or terminal_evidence is not None) and resource["cleanup_action"] == "remove-tree":
+        if (aborted_integration or terminal_evidence is not None) and resource[
+            "cleanup_action"
+        ] == "remove-tree":
             # This additional lifecycle has no project-name/path allowlist. Even
             # otherwise recognized build output requires an exact preserved copy.
             resource.update(
-                classification="blocked", cleanup_action="none",
-                blocker="INTEGRATION_PRESERVATION_REQUIRED" if aborted_integration else "TERMINAL_PRESERVATION_REQUIRED",
+                classification="blocked",
+                cleanup_action="none",
+                blocker="INTEGRATION_PRESERVATION_REQUIRED"
+                if aborted_integration
+                else "TERMINAL_PRESERVATION_REQUIRED",
                 reason="terminal integration/no-change cleanup requires exact preservation for every tree",
             )
         if resource["blocker"]:
@@ -5492,8 +5969,11 @@ def _typed_cleanup_plan_locked(
         identity["build_preservation_evidences"] = build_preservations
     from .build_resources import absent_outputs
 
-    build_absences = (cleanup_plan.get("registered_build_absences", []) if cleanup_transaction_id
-                      else absent_outputs(item, record))
+    build_absences = (
+        cleanup_plan.get("registered_build_absences", [])
+        if cleanup_transaction_id
+        else absent_outputs(item, record)
+    )
     if build_absences:
         identity["registered_build_absences"] = build_absences
     return {**identity, "plan_id": _release_plan_id(identity)}
@@ -5519,20 +5999,29 @@ def cleanup_typed_disposable(
 
     store = MetadataStore(inventory(repository_path).common_dir)
     receipt_id = None
-    with (store.lock(exclusive=False) if dry_run else store.cleanup_lock()):
+    with store.lock(exclusive=False) if dry_run else store.cleanup_lock():
         repository = inventory(repository_path)
         snapshot = store._load_unlocked()
         item, record = _managed_record(repository, snapshot, target)
         if release_intent_id is not None:
             if not load_policy(repository.canonical_path).automatic_feature_audit_release:
-                raise ControllerError("AUTOMATIC_RELEASE_DISABLED", "automatic cleanup authority was disabled")
+                raise ControllerError(
+                    "AUTOMATIC_RELEASE_DISABLED", "automatic cleanup authority was disabled"
+                )
             intent = snapshot.release_intents.get(release_intent_id)
             if intent is None or intent.allocation_id != record.allocation_id:
-                raise ControllerError("MISSING_RELEASE_INTENT", "automatic cleanup requires its exact intent")
+                raise ControllerError(
+                    "MISSING_RELEASE_INTENT", "automatic cleanup requires its exact intent"
+                )
             _release_intent_static_identity(snapshot, item, record, intent)
-            evaluated = _intent_with_current_integration_evidence(repository, snapshot, record, intent)
+            evaluated = _intent_with_current_integration_evidence(
+                repository, snapshot, record, intent
+            )
             if evaluated.status not in {"PENDING", "BLOCKED_RETRYABLE"} or evaluated.blocker:
-                raise ControllerError(evaluated.blocker or "RELEASE_INTENT_STALE", "automatic cleanup publication evidence is not current")
+                raise ControllerError(
+                    evaluated.blocker or "RELEASE_INTENT_STALE",
+                    "automatic cleanup publication evidence is not current",
+                )
         cleanup_plan = _typed_cleanup_plan_locked(
             repository,
             snapshot,
@@ -5657,8 +6146,12 @@ def cleanup_typed_disposable(
                             )
                         if (
                             row["cleanup_action"] == "remove-tree"
-                            and resource_evidence(item.path, row["path"],
-                                                  build_declaration=row["evidence"].get("build_declaration")) != row["evidence"]
+                            and resource_evidence(
+                                item.path,
+                                row["path"],
+                                build_declaration=row["evidence"].get("build_declaration"),
+                            )
+                            != row["evidence"]
                         ):
                             raise ControllerError(
                                 "RESOURCE_PLAN_MISMATCH",
@@ -5772,7 +6265,11 @@ def cleanup_typed_disposable(
                             "schema_version": 1,
                             "receipt_id": receipt_id,
                             "contract": cleanup_plan["contract"],
-                            **({"release_intent_id": release_intent_id} if release_intent_id else {}),
+                            **(
+                                {"release_intent_id": release_intent_id}
+                                if release_intent_id
+                                else {}
+                            ),
                             "result": "CLEANED",
                             "plan": cleanup_plan,
                             "post_scan": rescanned,
@@ -5891,9 +6388,13 @@ def _validate_prepared_publication_receipt(
             or prepared.tests_receipt_id != intent.tests_receipt_id
             or prepared.snapshot_receipt_id != intent.snapshot_receipt_id
         ):
-            raise ControllerError("PREPARED_RECEIPT_DRIFT", "prepared candidate receipt identity differs")
+            raise ControllerError(
+                "PREPARED_RECEIPT_DRIFT", "prepared candidate receipt identity differs"
+            )
     elif required:
-        raise ControllerError("MISSING_PREPARED_RECEIPT", "policy schema v4 requires a prepared receipt")
+        raise ControllerError(
+            "MISSING_PREPARED_RECEIPT", "policy schema v4 requires a prepared receipt"
+        )
 
 
 def acquire_publication_lease(
@@ -6031,7 +6532,10 @@ def acquire_publication_lease(
                     "publication requires evidence bound to the exact prepared candidate",
                 )
             _validate_prepared_publication_receipt(
-                snapshot, intent, record, item,
+                snapshot,
+                intent,
+                record,
+                item,
                 required=intent is not None and policy.policy_schema_version >= 4,
             )
             remote_head = prefetched[(policy.publication_remote, policy.publication_branch)]
@@ -6043,7 +6547,9 @@ def acquire_publication_lease(
                 or not fetched_item.clean
                 or fetched_record.allocation_id != record.allocation_id
             ):
-                raise ControllerError("BLOCK_DRIFT", "candidate changed during publication preflight")
+                raise ControllerError(
+                    "BLOCK_DRIFT", "candidate changed during publication preflight"
+                )
             prepared_base = (
                 intent.prepared_base_origin_main_oid
                 if intent is not None and intent.prepared_base_origin_main_oid is not None
@@ -6101,7 +6607,9 @@ def acquire_publication_lease(
                     issue = issues[0]
                     raise ControllerError(issue["code"], issue["message"])
                 if remote_head == fetched_item.head:
-                    raise ControllerError("NO_PUBLICATION_DELTA", "candidate has no commit to publish")
+                    raise ControllerError(
+                        "NO_PUBLICATION_DELTA", "candidate has no commit to publish"
+                    )
                 acquired_at = now_iso()
                 expires_at = (
                     datetime.fromisoformat(acquired_at) + timedelta(seconds=ttl_seconds)
@@ -6138,7 +6646,9 @@ def acquire_publication_lease(
                         publication_identity=lease.lease_id,
                     )
                     store.replace_integration_intent(publishing)
-                    _emit_lifecycle_event(store, repository_id, publishing, "PUBLICATION_LEASE_GRANTED")
+                    _emit_lifecycle_event(
+                        store, repository_id, publishing, "PUBLICATION_LEASE_GRANTED"
+                    )
             break
     payload = compact_status(repository_path, command="lease-acquire", target=target)
     payload["command"] = "lease-acquire"
@@ -6274,7 +6784,9 @@ def complete_publication_lease(
                 if lease is None or lease.lease_id != lease_id:
                     raise ControllerError("LEASE_MISMATCH", "publication lease does not match")
                 if run_id != lease.run_id:
-                    raise ControllerError("LEASE_MISMATCH", "publication run identity does not match")
+                    raise ControllerError(
+                        "LEASE_MISMATCH", "publication run identity does not match"
+                    )
                 if (
                     policy.publication_remote != lease.remote
                     or policy.publication_branch != lease.branch
@@ -6283,13 +6795,18 @@ def complete_publication_lease(
                         "PUBLICATION_POLICY_DRIFT",
                         "publication target changed while lease was active",
                     )
-                if prefetched_target != (policy.publication_remote, policy.publication_branch) or prefetched_head is None:
+                if (
+                    prefetched_target != (policy.publication_remote, policy.publication_branch)
+                    or prefetched_head is None
+                ):
                     retry_fetch = True
             if not retry_fetch and existing_receipt is not None:
                 receipt = existing_receipt
                 record = snapshot.records.get(receipt.allocation_id)
                 if record is None:
-                    raise ControllerError("BLOCK_DRIFT", "publication receipt allocation is missing")
+                    raise ControllerError(
+                        "BLOCK_DRIFT", "publication receipt allocation is missing"
+                    )
                 _cas(record, expected_record_version)
                 published_oid = resolve_commit(repository.canonical_path, published_commit)
                 if (
@@ -6657,11 +7174,15 @@ def abort_publication_lease(
         if peek_record.lifecycle == "INTEGRATING"
         else None
     )
-    expected_main = peek_lease.expected_main_oid if peek_lease is not None else peek_record.base_commit
+    expected_main = (
+        peek_lease.expected_main_oid if peek_lease is not None else peek_record.base_commit
+    )
     with store.publication_operation():
         observed_remote: str | None = None
         if check_candidate is not None:
-            observed_remote = ls_remote_branch(repository_initial.canonical_path, remote_name, branch_name)
+            observed_remote = ls_remote_branch(
+                repository_initial.canonical_path, remote_name, branch_name
+            )
             if observed_remote == check_candidate:
                 raise ControllerError(
                     "PUBLICATION_RECOVERY_REQUIRED",
@@ -6687,13 +7208,10 @@ def abort_publication_lease(
             snapshot = store._load_unlocked()
             lease = snapshot.publication_lease
             item, record = _managed_record(repository, snapshot, target)
-            if (
-                (lease.lease_id if lease is not None else None)
-                != (peek_lease.lease_id if peek_lease is not None else None)
-                or (
-                    lease is not None
-                    and (lease.remote != remote_name or lease.branch != branch_name)
-                )
+            if (lease.lease_id if lease is not None else None) != (
+                peek_lease.lease_id if peek_lease is not None else None
+            ) or (
+                lease is not None and (lease.remote != remote_name or lease.branch != branch_name)
             ):
                 raise ControllerError(
                     "PUBLICATION_LEASE_DRIFT", "publication lease state changed during abort check"
@@ -7068,7 +7586,9 @@ def _closed_source_release_outcome(
         "recovery_commands": ["lifecycle-history", "doctor", "reconcile receipts --dry-run"],
     }
     try:
-        history = lifecycle_history(repository_path, allocation_id=allocation_id, limit=2)["decision"]
+        history = lifecycle_history(repository_path, allocation_id=allocation_id, limit=2)[
+            "decision"
+        ]
     except ControllerError as error:
         outcome["blocker"] = error.code
         return outcome
@@ -7104,7 +7624,8 @@ def _closed_source_release_outcome(
         or record.task_commit != frozen_head
         or record.handoff_commit != frozen_head
         or record.finalizer_commit != frozen_head
-        or record.finalizer_record_id != integration_intent.source_finalizer_record_ids[source_index]
+        or record.finalizer_record_id
+        != integration_intent.source_finalizer_record_ids[source_index]
     ):
         outcome["blocker"] = "SOURCE_RELEASE_IDENTITY_MISMATCH"
         return outcome
@@ -7151,7 +7672,9 @@ def _trigger_source_release_intents(
                     "recovery_commands": ["reconcile receipts --dry-run"],
                 }
                 for source_allocation_id in integration_intent.source_allocations
-            ] if integration_intent is not None else [],
+            ]
+            if integration_intent is not None
+            else [],
         }
     created_ids: list[str] = []
     created_sources: dict[str, str] = {}
@@ -7209,7 +7732,8 @@ def _trigger_source_release_intents(
         except ControllerError as error:
             skipped.append({"allocation_id": source_allocation_id, "reason": error.code})
             stale = [
-                intent for intent in store.load().release_intents.values()
+                intent
+                for intent in store.load().release_intents.values()
                 if intent.allocation_id == source_allocation_id
                 and intent.integration_intent_id == integration_intent.intent_id
                 and intent.expected_head == integration_intent.source_handoffs[source_index]
@@ -7243,7 +7767,8 @@ def _trigger_source_release_intents(
             outcome = {**result, "allocation_id": allocation_id}
             if outcome["status"] != "RELEASED":
                 outcome["recovery_commands"] = (
-                    ["doctor", "release-intent"] if outcome["status"] == "STALE"
+                    ["doctor", "release-intent"]
+                    if outcome["status"] == "STALE"
                     else ["reconcile release-intents", "release --dry-run"]
                 )
             outcomes[allocation_id] = outcome
@@ -7251,7 +7776,9 @@ def _trigger_source_release_intents(
         "created_intent_ids": created_ids,
         "skipped": skipped,
         "reconciliation": reconciliation,
-        "outcomes": [outcomes[allocation_id] for allocation_id in integration_intent.source_allocations],
+        "outcomes": [
+            outcomes[allocation_id] for allocation_id in integration_intent.source_allocations
+        ],
     }
 
 
@@ -7364,9 +7891,7 @@ def reconcile_publication_receipts(
             if intent.state == "REMOTE_VERIFIED":
                 differences.append("integration_intent.state=REMOTE_VERIFIED")
             if intent.schema_version < INTEGRATION_INTENT_SCHEMA_VERSION:
-                differences.append(
-                    f"integration_intent.schema_version={intent.schema_version}"
-                )
+                differences.append(f"integration_intent.schema_version={intent.schema_version}")
             receipt_id = str(
                 uuid.uuid5(
                     uuid.UUID(snapshot.repository_id),
@@ -7611,31 +8136,63 @@ def reconcile_release_intents(
     renewed: list[dict[str, Any]] = []
     renewal_policy = load_policy(repository_initial.canonical_path)
     if not intent_ids and not dry_run and renewal_policy.automatic_feature_audit_release:
-        live_allocations = {intent.allocation_id for intent in initial_snapshot.release_intents.values()
-                            if intent.status in {"PENDING", "BLOCKED_RETRYABLE"}}
+        live_allocations = {
+            intent.allocation_id
+            for intent in initial_snapshot.release_intents.values()
+            if intent.status in {"PENDING", "BLOCKED_RETRYABLE"}
+        }
         now = datetime.fromisoformat(now_iso())
-        for previous in sorted(initial_snapshot.release_intents.values(), key=lambda value: value.created_at, reverse=True):
+        for previous in sorted(
+            initial_snapshot.release_intents.values(),
+            key=lambda value: value.created_at,
+            reverse=True,
+        ):
             record = initial_snapshot.records.get(previous.allocation_id)
-            if (previous.status != "STALE" or previous.allocation_id in live_allocations
-                    or record is None or record.lifecycle != "HANDOFF_READY"):
+            if (
+                previous.status != "STALE"
+                or previous.allocation_id in live_allocations
+                or record is None
+                or record.lifecycle != "HANDOFF_READY"
+            ):
                 continue
             live_allocations.add(previous.allocation_id)
-            item = next((item for item in repository_initial.worktrees
-                         if initial_snapshot.bindings.get(item.key) == previous.allocation_id), None)
+            item = next(
+                (
+                    item
+                    for item in repository_initial.worktrees
+                    if initial_snapshot.bindings.get(item.key) == previous.allocation_id
+                ),
+                None,
+            )
             if item is None:
                 continue
-            if not _renewal_due(initial_snapshot, previous, record, item.head, now,
-                                renewal_policy.release_intent_ttl_seconds):
-                renewed.append({"previous_intent_id": previous.intent_id, "deferred": "RENEWAL_BACKOFF"})
+            if not _renewal_due(
+                initial_snapshot,
+                previous,
+                record,
+                item.head,
+                now,
+                renewal_policy.release_intent_ttl_seconds,
+            ):
+                renewed.append(
+                    {"previous_intent_id": previous.intent_id, "deferred": "RENEWAL_BACKOFF"}
+                )
                 continue
             try:
                 # The old intent is immutable history. Re-enter the existing full
                 # authority checks to produce a new current intent, never extend
                 # the old expiry or copy its release permission onto changed work.
-                fresh = create_release_intent(repository_path, target=item.path,
-                    expected_record_version=record.record_version, owner=record.owner,
-                    trigger=trigger, integration_intent_id=previous.integration_intent_id)
-                renewed.append({"previous_intent_id": previous.intent_id, "result": fresh["decision"]})
+                fresh = create_release_intent(
+                    repository_path,
+                    target=item.path,
+                    expected_record_version=record.record_version,
+                    owner=record.owner,
+                    trigger=trigger,
+                    integration_intent_id=previous.integration_intent_id,
+                )
+                renewed.append(
+                    {"previous_intent_id": previous.intent_id, "result": fresh["decision"]}
+                )
             except ControllerError as exc:
                 renewed.append({"previous_intent_id": previous.intent_id, "blocker": exc.code})
         initial_snapshot = store.load()
@@ -7703,24 +8260,53 @@ def reconcile_release_intents(
                         from .cleanup_evidence import read as read_cleanup_evidence
                         from .transaction_scope import conflicts
 
-                        for journal in conflicts(store, allocation=record.allocation_id, target=item.path):
-                            if journal.get("cleanup_plan", {}).get("contract") != TYPED_RESOURCE_CONTRACT:
+                        for journal in conflicts(
+                            store, allocation=record.allocation_id, target=item.path
+                        ):
+                            if (
+                                journal.get("cleanup_plan", {}).get("contract")
+                                != TYPED_RESOURCE_CONTRACT
+                            ):
                                 continue
                             transaction = journal["transaction_id"]
-                            _, digest = read_cleanup_evidence(store.transactions_dir / f"{transaction}.json")
+                            _, digest = read_cleanup_evidence(
+                                store.transactions_dir / f"{transaction}.json"
+                            )
                             recovery_plan = typed_plan(repository_path, store, transaction, digest)
-                            reconcile_typed_locked(repository_path, store, transaction, digest,
-                                dry_run=False, expected_plan_id=recovery_plan["plan_id"])
+                            reconcile_typed_locked(
+                                repository_path,
+                                store,
+                                transaction,
+                                digest,
+                                dry_run=False,
+                                expected_plan_id=recovery_plan["plan_id"],
+                            )
                     plan = _build_release_plan_locked(
-                        repository, snapshot, item, record,
+                        repository,
+                        snapshot,
+                        item,
+                        record,
                         store=store,
                         expected_record_version=intent.expected_record_version,
-                        owner_release=None, publication_receipt=None, release_intent=evaluated)
+                        owner_release=None,
+                        publication_receipt=None,
+                        release_intent=evaluated,
+                    )
                 except ControllerError as error:
-                    if error.code != "IGNORED_CONTENT" or not policy.automatic_feature_audit_release:
+                    if (
+                        error.code != "IGNORED_CONTENT"
+                        or not policy.automatic_feature_audit_release
+                    ):
                         raise
-                    typed = _typed_cleanup_plan_locked(repository, snapshot, store, item, record,
-                        owner=record.owner, expected_record_version=intent.expected_record_version)
+                    typed = _typed_cleanup_plan_locked(
+                        repository,
+                        snapshot,
+                        store,
+                        item,
+                        record,
+                        owner=record.owner,
+                        expected_record_version=intent.expected_record_version,
+                    )
                     if typed["blockers"] or not typed["cleanup_paths"]:
                         raise error
                     # Reuse the exact existing typed coordinator. Its unknown
@@ -7741,8 +8327,11 @@ def reconcile_release_intents(
                         "status": evaluated.status,
                         "result": result_code,
                         "blocker": None,
-                        **({"plan_id": plan.plan_id} if plan else
-                           {"cleanup_plan_id": typed_plans[intent.intent_id]["plan_id"]}),
+                        **(
+                            {"plan_id": plan.plan_id}
+                            if plan
+                            else {"cleanup_plan_id": typed_plans[intent.intent_id]["plan_id"]}
+                        ),
                     }
                 )
                 if policy.automatic_feature_audit_release and not dry_run:
@@ -7775,16 +8364,31 @@ def reconcile_release_intents(
         try:
             if plan is None:
                 typed = typed_plans[intent.intent_id]
-                cleanup = cleanup_typed_disposable(repository_path, target=Path(typed["target_path"]),
-                    expected_record_version=typed["expected_record_version"], owner=typed["owner"],
-                    dry_run=False, expected_plan_id=typed["plan_id"], release_intent_id=intent.intent_id)["decision"]
-                if cleanup["code"] not in {"TYPED_DISPOSABLE_CLEANED", "RESOURCE_CLEANUP_NOT_NEEDED"}:
+                cleanup = cleanup_typed_disposable(
+                    repository_path,
+                    target=Path(typed["target_path"]),
+                    expected_record_version=typed["expected_record_version"],
+                    owner=typed["owner"],
+                    dry_run=False,
+                    expected_plan_id=typed["plan_id"],
+                    release_intent_id=intent.intent_id,
+                )["decision"]
+                if cleanup["code"] not in {
+                    "TYPED_DISPOSABLE_CLEANED",
+                    "RESOURCE_CLEANUP_NOT_NEEDED",
+                }:
                     blockers = cleanup["plan"]["blockers"]
-                    raise ControllerError(blockers[0]["code"] if blockers else "RESOURCE_CLEANUP_FAILED",
-                                          "typed cleanup did not reach a verified terminal result")
-                plan = build_release_plan(repository_path, target=Path(typed["target_path"]),
-                    expected_record_version=typed["expected_record_version"], owner_release=None,
-                    release_intent_id=intent.intent_id)
+                    raise ControllerError(
+                        blockers[0]["code"] if blockers else "RESOURCE_CLEANUP_FAILED",
+                        "typed cleanup did not reach a verified terminal result",
+                    )
+                plan = build_release_plan(
+                    repository_path,
+                    target=Path(typed["target_path"]),
+                    expected_record_version=typed["expected_record_version"],
+                    owner_release=None,
+                    release_intent_id=intent.intent_id,
+                )
             released = release(
                 repository_path,
                 target=Path(plan.target_path),
@@ -8029,7 +8633,11 @@ def _validate_release_core(
         raise ControllerError("BLOCK_DRIFT", "locked or prunable worktree requires review")
     if not item.clean:
         raise ControllerError("DIRTY_WORKTREE", "release requires a clean worktree")
-    retained_cleanup = allow_retained_cleanup and record.lifecycle == "RETAINED" and record.role in {"feature", "audit"}
+    retained_cleanup = (
+        allow_retained_cleanup
+        and record.lifecycle == "RETAINED"
+        and record.role in {"feature", "audit"}
+    )
     if record.lifecycle not in RELEASABLE_STATES and not retained_cleanup:
         raise ControllerError(
             "INVALID_LIFECYCLE", f"lifecycle {record.lifecycle} is not releasable"
@@ -8059,7 +8667,11 @@ def _validate_release_core(
         raise ControllerError(
             "ACTIVE_OWNER", "release requires an explicit decision from the recorded owner"
         )
-    if record.lifecycle == "PUBLISHED" and publication_receipt is None and require_publication_receipt:
+    if (
+        record.lifecycle == "PUBLISHED"
+        and publication_receipt is None
+        and require_publication_receipt
+    ):
         matches = matching_publication_receipts(snapshot, item, record)
         hint = (
             f"pass --publication-receipt-id {matches[0].receipt_id}"
@@ -8090,23 +8702,34 @@ def _validate_release_core(
     from .preserved_cleanup import cleanup_receipts
 
     if record.lifecycle == "NO_CHANGE_COMPLETED" and not record.history:
-        raise ControllerError("NO_CHANGE_CLOSEOUT_INVALID", "no-change completion history is missing")
+        raise ControllerError(
+            "NO_CHANGE_CLOSEOUT_INVALID", "no-change completion history is missing"
+        )
     if record.lifecycle == "ARCHIVED":
         from .delivered_closeout import verify_archive_receipt
 
         archived = verify_archive_receipt(store, item, record, snapshot.repository_id)
         cleanup_refs = archived["plan"].get("preservation_cleanup_receipts", [])
-    elif record.lifecycle == "NO_CHANGE_COMPLETED" and record.history[-1].get("no_change_completion_ref"):
+    elif record.lifecycle == "NO_CHANGE_COMPLETED" and record.history[-1].get(
+        "no_change_completion_ref"
+    ):
         from .delivered_closeout import verify_no_change_cleanup
 
         cleanup_refs = verify_no_change_cleanup(
-            store, item, record, snapshot.repository_id, cleanup_recovery=cleanup_recovery,
+            store,
+            item,
+            record,
+            snapshot.repository_id,
+            cleanup_recovery=cleanup_recovery,
             cleanup_transaction_id=cleanup_transaction_id,
             allow_pending_typed_no_action=allow_pending_typed_no_action,
         )
     else:
         cleanup_refs = cleanup_receipts(
-            store, item, record, snapshot.repository_id,
+            store,
+            item,
+            record,
+            snapshot.repository_id,
             cleanup_recovery=cleanup_recovery,
             cleanup_transaction_id=cleanup_transaction_id,
             allow_pending_typed_no_action=allow_pending_typed_no_action,
@@ -8114,7 +8737,9 @@ def _validate_release_core(
         )
     if cleanup_refs:
         if record.allocation_id in snapshot.writer_leases:
-            raise ControllerError("WRITER_LEASE_PRESENT", "writer lease blocks typed cleanup release")
+            raise ControllerError(
+                "WRITER_LEASE_PRESENT", "writer lease blocks typed cleanup release"
+            )
         runtime_blockers = _typed_runtime_blockers(_typed_runtime_evidence(item, record, snapshot))
         if runtime_blockers:
             raise ControllerError(runtime_blockers[0]["code"], runtime_blockers[0]["message"])
@@ -8157,13 +8782,17 @@ def _validate_release_core(
         from .delivered_closeout import validate_release
 
         if release_intent is not None:
-            raise ControllerError("INVALID_RELEASE_INTENT", "delivered closeout requires explicit owner release")
+            raise ControllerError(
+                "INVALID_RELEASE_INTENT", "delivered closeout requires explicit owner release"
+            )
         validate_release(repository, snapshot, item, record)
     elif record.lifecycle == "ARCHIVED":
         from .delivered_closeout import validate_archive_release
 
         if release_intent is not None:
-            raise ControllerError("INVALID_RELEASE_INTENT", "archive requires explicit owner release")
+            raise ControllerError(
+                "INVALID_RELEASE_INTENT", "archive requires explicit owner release"
+            )
         validate_archive_release(repository, snapshot, item, record)
     elif record.lifecycle == "PRESERVED" and record.handoff_commit is None:
         _verify_preserved_closeout(store, item, record, archived_source, snapshot.repository_id)
@@ -8171,8 +8800,13 @@ def _validate_release_core(
         from .delivered_closeout import _eligible
 
         _eligible(
-            repository, snapshot, item, record, state="RETAINED",
-            require_publication=False, for_typed_cleanup=True,
+            repository,
+            snapshot,
+            item,
+            record,
+            state="RETAINED",
+            require_publication=False,
+            for_typed_cleanup=True,
         )
     elif record.lifecycle in EVIDENCE_EXEMPT_RELEASE_STATES:
         # These terminal states carry their own completion receipt instead of a Finalizer
@@ -8513,7 +9147,7 @@ def _release_transaction(
     if removed_release_recovery and len(matches) == 1 and len(transactions) == 2:
         from .transaction_scope import acquire_precedes_removed_release
 
-        other, = (row for row in transactions if row is not matches[0])
+        (other,) = (row for row in transactions if row is not matches[0])
         if other.get("command") == "acquire" and acquire_precedes_removed_release(
             store, other["transaction_id"], matches[0]
         ):
@@ -8784,7 +9418,9 @@ def _release_registered_target(
         snapshot = store._load_unlocked()
         item, record = _managed_record(repository, snapshot, target)
         if expected_allocation_id is not None and record.allocation_id != expected_allocation_id:
-            raise ControllerError("IDENTITY_MISMATCH", "release allocation differs from the selected task")
+            raise ControllerError(
+                "IDENTITY_MISMATCH", "release allocation differs from the selected task"
+            )
         target_path = str(item.path)
         publication_receipt = (
             snapshot.publication_receipts.get(publication_receipt_id)
@@ -8807,7 +9443,9 @@ def _release_registered_target(
         )
         if expected_governance_plan_id is not None:
             if existing_transaction is not None:
-                raise ControllerError("GC_PLAN_DRIFT", "an interrupted release requires normal release recovery")
+                raise ControllerError(
+                    "GC_PLAN_DRIFT", "an interrupted release requires normal release recovery"
+                )
             if record.allocation_id in snapshot.writer_leases or (
                 snapshot.publication_lease is not None
                 and snapshot.publication_lease.allocation_id == record.allocation_id
@@ -9096,8 +9734,13 @@ def _release_registered_target(
                 disposable_resources=tuple(resources),
             )
             if build_absences:
-                updated = replace(updated, history=(*updated.history[:-1],
-                    {**updated.history[-1], "registered_build_absences": build_absences}))
+                updated = replace(
+                    updated,
+                    history=(
+                        *updated.history[:-1],
+                        {**updated.history[-1], "registered_build_absences": build_absences},
+                    ),
+                )
             store.replace_record(updated)
             store.remove_binding(item.key)
             store.remove_writer_lease(record.allocation_id)
@@ -9106,7 +9749,10 @@ def _release_registered_target(
             store.write_transaction(transaction_id, journal)
             _crash_point("release_metadata_written")
             repository_released = inventory(repository_path)
-            if any(row.path == item.path or row.key == item.key for row in repository_released.worktrees):
+            if any(
+                row.path == item.path or row.key == item.key
+                for row in repository_released.worktrees
+            ):
                 raise ControllerError("BLOCK_DRIFT", "released worktree registration still exists")
             if item.branch is not None:
                 branch_oid = resolve_commit(repository.canonical_path, f"refs/heads/{item.branch}")
@@ -9138,7 +9784,9 @@ def _release_registered_target(
             store.write_release_receipt(release_receipt)
             from .resource_admission import release_allocation_budget
 
-            release_allocation_budget(plan.repository_id, plan.allocation_id, release_receipt.receipt_id)
+            release_allocation_budget(
+                plan.repository_id, plan.allocation_id, release_receipt.receipt_id
+            )
             if release_intent is not None:
                 store.replace_release_intent(
                     _updated_release_intent(
@@ -9157,9 +9805,7 @@ def _release_registered_target(
                 store._load_unlocked(),
                 keep_allocations=frozenset({updated.allocation_id}),
             )
-    payload = compact_status(
-        repository_path, command="release", target=target if dry_run else None
-    )
+    payload = compact_status(repository_path, command="release", target=target if dry_run else None)
     payload["command"] = "release"
     if dry_run:
         if plan is None:
@@ -9265,7 +9911,9 @@ def _recover_or_replay_removed_release(
                 "BLOCK_DRIFT", "release target remains registered but is unavailable"
             )
         transaction = _release_transaction(
-            store, target_path=target_path, removed_release_recovery=not dry_run,
+            store,
+            target_path=target_path,
+            removed_release_recovery=not dry_run,
         )
         if transaction is None:
             matches = [
@@ -9322,7 +9970,9 @@ def _recover_or_replay_removed_release(
             if not dry_run:
                 from .resource_admission import release_allocation_budget
 
-                release_allocation_budget(plan.repository_id, plan.allocation_id, release_receipt.receipt_id)
+                release_allocation_budget(
+                    plan.repository_id, plan.allocation_id, release_receipt.receipt_id
+                )
             return _released_payload(
                 repository_path,
                 receipt=release_receipt,
@@ -9409,9 +10059,16 @@ def _recover_or_replay_removed_release(
                 disposable_resources=tuple(resources),
             )
             if transaction.get("registered_build_absences"):
-                updated = replace(updated, history=(*updated.history[:-1],
-                    {**updated.history[-1],
-                     "registered_build_absences": transaction["registered_build_absences"]}))
+                updated = replace(
+                    updated,
+                    history=(
+                        *updated.history[:-1],
+                        {
+                            **updated.history[-1],
+                            "registered_build_absences": transaction["registered_build_absences"],
+                        },
+                    ),
+                )
             store.replace_record(updated)
             record = updated
         elif record.record_version != plan.expected_record_version + 1 or len(binding_keys) > 1:
@@ -9473,7 +10130,9 @@ def _recover_or_replay_removed_release(
                 raise ControllerError("RELEASE_RECEIPT_DRIFT", "release receipt differs from plan")
         from .resource_admission import release_allocation_budget
 
-        release_allocation_budget(plan.repository_id, plan.allocation_id, release_receipt.receipt_id)
+        release_allocation_budget(
+            plan.repository_id, plan.allocation_id, release_receipt.receipt_id
+        )
         if plan.release_intent_id is not None:
             current_intent = snapshot.release_intents.get(plan.release_intent_id)
             if current_intent is None:
@@ -9550,7 +10209,10 @@ def release(
                 return refreshed
             return payload
     if expected_allocation_id is not None:
-        raise ControllerError("TASK_CHECKOUT_MISSING", "selected task checkout is absent; inspect its original lifecycle history")
+        raise ControllerError(
+            "TASK_CHECKOUT_MISSING",
+            "selected task checkout is absent; inspect its original lifecycle history",
+        )
     if expected_governance_plan_id is not None:
         raise ControllerError("GC_PLAN_DRIFT", "GC target is no longer registered")
     payload = _recover_or_replay_removed_release(

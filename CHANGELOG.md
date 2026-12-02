@@ -1,7 +1,17 @@
 # Changelog
 
-## 1.39.1
+## 1.40.0
 
+- **`integration-adopt` transfers an intent whose owning session is gone**. Every intent
+  verb requires the exact owner string, so an intent left by an ended session kept its queue
+  position, its preparation slot and its scope claim indefinitely; every later intent on the
+  same paths waited in `WAITING_SCOPE`, and abandoning it discarded verified work.
+  `integration-adopt --intent-id <id> --expected-owner <old> --new-owner <new> --actor <name>
+  --reason <text>` records an explicit transfer. The frozen source, handoff, scope, queue
+  position and any prepared or validated evidence are kept, and an intent-bound integration
+  checkout moves with it. It is refused while the recorded owner or the candidate checkout has
+  a live writer lease (`OWNER_LIVE`), during publication, and for terminal intents. The intent
+  history records the previous owner, actor and reason. CLI contract 63.
 - **A checkout removed by another session no longer breaks floored commands**. The kernel
   floor (`writer-session floor-exec`) and the managed `worktree-session` floor discover
   sibling linked worktrees before bwrap mounts them. When another session or the retention

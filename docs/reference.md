@@ -679,6 +679,10 @@ background --apply` beside `reconcile-writers`, which first moves provably dead 
 - `acquire-across`: admit one task in every required repository, or in none; `acquire-when-free`:
   acquire, waiting a bounded time for capacity that may free.
 - `adopt-delivered`: adopt an allocation whose deliverable is already in the publication branch.
+- `integration-adopt`: transfer an unfinished intent whose owning session is gone to a new owner
+  (`--expected-owner`, `--new-owner`, `--actor`, `--reason`); refused while that owner or the
+  candidate has a live writer, during publication, or for terminal intents. Frozen evidence and
+  queue position are kept.
 - `integration-abort` / `integration-abandon`: terminate a failed or owner-aborted integration
   preparation, or one whose preparation is already gone.
 - `integration-retry`: plan/CAS a retry of the original failed intent after its aborted candidate
