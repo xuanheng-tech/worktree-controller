@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.41.4
+
+- Let Controller errors propagate directly when reading cleanup evidence and environment references.
+
 ## 1.41.3
 
 - Release the scheduling hold on paths of a refresh-conflicted candidate. Formal retries take

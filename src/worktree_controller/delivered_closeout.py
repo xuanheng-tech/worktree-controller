@@ -304,8 +304,6 @@ def verify_no_change_cleanup(store: MetadataStore, item: WorktreeGitState,
         cleanup_receipts(store, item, original, repository_id, expected_refs=refs)
         # Verified zero-effect refusals still activate release's runtime/writer guards.
         return cleanup_receipts(store, item, original, repository_id, include_no_action_refs=True)
-    except ControllerError:
-        raise
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         raise _no_change_fail("no-change closeout evidence is unavailable or changed") from exc
 
@@ -323,8 +321,6 @@ def reconcile_no_change_completion(repository_path: Path, *, target: Path, owner
             cleanup_ids=cleanup_ids, cleanup_sha256=cleanup_sha256,
             dry_run=dry_run, expected_plan_id=expected_plan_id,
         )
-    except ControllerError:
-        raise
     except (KeyError, TypeError, ValueError, IndexError, OSError) as exc:
         raise _no_change_fail("reconciliation identity or evidence is unavailable or malformed") from exc
 

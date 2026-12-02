@@ -403,8 +403,6 @@ def details(
         if any(anchor["worktree"] != root for anchor in plan["hardlink_topology"]["anchors"].values()):
             raise _blocked("original graph is bound to another checkout root")
         return receipt, preserved, done, topology
-    except ControllerError:
-        raise
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration) as exc:
         raise _blocked("original multi cleanup evidence is unavailable or malformed") from exc
 
@@ -535,8 +533,6 @@ def load_record(store: MetadataStore, recovery_path: Path,
                 recovery_sha: str) -> tuple[dict[str, Any], Path]:
     try:
         return _load_record(store, recovery_path, recovery_sha)
-    except ControllerError:
-        raise
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration) as exc:
         raise _blocked("immutable multiple recovery record is unavailable or malformed") from exc
 
@@ -578,8 +574,6 @@ def recovered_receipt(store: MetadataStore, receipt: dict[str, Any],
     """Verify a successful suffix receipt against its original full proofset and prefix."""
     try:
         return _recovered_receipt(store, receipt, bound)
-    except ControllerError:
-        raise
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration) as exc:
         raise _blocked("multiple recovery completion is unavailable or malformed") from exc
 
@@ -729,8 +723,6 @@ def verified_completion(store: MetadataStore, transaction: str,
                         bound: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     try:
         return _verified_completion(store, transaction, bound)
-    except ControllerError:
-        raise
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration) as exc:
         raise _blocked("multiple recovery terminal is unavailable or malformed") from exc
 

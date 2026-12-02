@@ -39,8 +39,6 @@ def coverage(
             verify_source=verify_source,
             source_topology=source_topology,
         )
-    except ControllerError:
-        raise
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise _blocked("preservation evidence is unavailable, malformed or changed") from exc
 
@@ -855,8 +853,6 @@ def cleanup_receipts(
                     or not e.matches_reference(frozen, Path(actual["path"]))
                 ):
                     raise _blocked("archive cleanup receipt bytes or exact path changed")
-    except ControllerError:
-        raise
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration) as exc:
         raise _blocked("cleanup completion evidence is unavailable, malformed or changed") from exc
     return refs

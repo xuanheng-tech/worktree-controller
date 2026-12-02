@@ -592,8 +592,6 @@ def _lenient_runtime_references(root: Path) -> tuple[dict[str, str], ...]:
                             references.append({"pid": process.name, "kind": "mmap", "path": value})
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
-        except ControllerError:
-            raise
         except OSError as exc:
             raise ControllerError("RUNTIME_SCAN_ERROR", "cannot inspect process mappings") from exc
     return tuple(references)
