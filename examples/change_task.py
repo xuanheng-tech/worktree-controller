@@ -74,7 +74,7 @@ def main():
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.chmod(0o700)
     environment.update(
-        PATH=os.pathsep.join((str(controller.parent), str(finalizer.parent), os.environ.get("PATH", os.defpath))),
+        PATH=os.pathsep.join((str(runner.parent), str(controller.parent), str(finalizer.parent), os.environ.get("PATH", os.defpath))),
         HOME=str(home), TMPDIR=str(workspace / "tmp"),
         XDG_STATE_HOME=str(home / ".local/state"), XDG_CONFIG_HOME=str(home / ".config"),
         XDG_CACHE_HOME=str(home / ".cache"), GIT_CONFIG_NOSYSTEM="1",

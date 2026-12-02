@@ -9,9 +9,12 @@ The [CLI contract](../tool_cli_contract.json) is authoritative for exact interfa
 
 ## Agent admission and publication (CLI contract 64)
 
-The shell floor permits annotated tag creation through the Git object store and loose
-`refs/tags`. Git can create a new loose tag alongside packed refs using the tag's own lock.
-The protected canonical checkout and its branch refs retain their read-only mounts.
+In a governed checkout, `git tag -a vX.Y.Z <commit> -m "message"` creates an
+annotated release tag. `git -C <checkout> tag` selects the checkout explicitly.
+The revision defaults to HEAD and may be a full or abbreviated commit ID.
+Git creates the annotation in a private tag directory under the shell floor. A
+Git reference transaction installs it only if the name is still absent. Existing
+loose and packed tags, canonical contents and branch refs retain their protections.
 A literal newline inside a quoted argument is accepted in a direct invocation of a trusted
 governance CLI. A command separator outside quotes still routes the shell through the floor.
 

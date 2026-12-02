@@ -71,7 +71,7 @@ def test_discover_lists_governed_canonical_and_linked_worktrees() -> None:
 
 
 @needs_bwrap
-def test_floor_blocks_unheld_governed_writes_and_keeps_reads(tmp_path: Path) -> None:
+def test_floor_blocks_unheld_governed_writes_and_keeps_reads(tmp_path: Path, monkeypatch) -> None:
     with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
         adopt_canonical(repository)
         linked, _ = acquire_one(repository, task="floor-b", authority="floor-b")
@@ -80,9 +80,44 @@ def test_floor_blocks_unheld_governed_writes_and_keeps_reads(tmp_path: Path) -> 
         git(repository.repo, "pack-refs", "--all")
         prefix = _floor_prefix(repository, set(), outside, tmp_path / "home")
         canonical_floor = _floor_prefix(repository, set(), repository.repo, tmp_path / "home")
-        tag = _run_floor(canonical_floor, "git tag -a v1.0.0 -m release HEAD", repository.repo)
-        assert tag.returncode == 0, tag.stderr
-        assert git(repository.repo, "cat-file", "-t", "v1.0.0") == "tag"
+        repositories = floor_exec.discover((repository.root,))
+        command = "git tag -a v1.0.0 -m release HEAD"
+        request = floor_exec._release_tag(command, repository.repo, repositories)
+        assert request is not None
+        assert floor_exec._release_tag(f"git -C {repository.repo} tag -a v1.0.0 HEAD", outside, repositories)
+        assert floor_exec._release_tag("git tag -a v1.0.0\n-m release", repository.repo, repositories) is None
+        assert floor_exec._release_tag("git tag -a -f v1.0.0 -m x", repository.repo, repositories) is None
+        monkeypatch.setattr(floor_exec, "search_roots", lambda: (repository.root,))
+        monkeypatch.chdir(outside)
+        argv = ["--client-id", "codex", "--session-id", "release", "--"]
+        assert floor_exec.main([*argv, f"git -C {shlex.quote(str(repository.repo))} tag -a v1.0.0 -m release HEAD"]) == 0
+        original = git(repository.repo, "rev-parse", "v1.0.0")
+        assert git(repository.repo, "cat-file", "-t", original) == "tag"
+        assert _run_floor(canonical_floor, "test ! -w .git/refs/tags", repository.repo).returncode == 0
+        assert floor_exec._create_release_tag(request, canonical_floor) != 0
+        git(repository.repo, "pack-refs", "--all")
+        assert floor_exec._create_release_tag(request, canonical_floor) != 0
+        assert git(repository.repo, "rev-parse", "v1.0.0") == original
+
+        editor = tmp_path / "tag-editor"
+        editor.write_text('#!/bin/sh\necho "edited annotation" > "$1"\n')
+        editor.chmod(0o755)
+        monkeypatch.setenv("GIT_EDITOR", str(editor))
+        assert floor_exec.main([*argv, f"git -C {shlex.quote(str(repository.repo))} tag -a v1.0.2 HEAD"]) == 0
+        assert "edited annotation" in git(repository.repo, "cat-file", "-p", "v1.0.2")
+
+        hook_log = tmp_path / "ref-hooks"
+        hook = repository.repo / ".git/hooks/reference-transaction"
+        hook.write_text(
+            f'#!/bin/sh\necho "$1" >> {shlex.quote(str(hook_log))}\n'
+            f'test ! -w .git/refs/tags || echo writable >> {shlex.quote(str(hook_log))}\n'
+            'test "$1" != prepared || exit 17\n'
+        )
+        hook.chmod(0o755)
+        refused = floor_exec._release_tag("git tag -a v1.0.1 -m next", repository.repo, repositories)
+        assert refused and floor_exec._create_release_tag(refused, canonical_floor) != 0
+        assert hook_log.read_text().splitlines() == ["prepared", "aborted"]
+        assert git(repository.repo, "tag", "-l", "v1.0.1") == ""
 
         read = _run_floor(
             prefix, f"git -C {shlex.quote(str(repository.repo))} log -1 --oneline", outside

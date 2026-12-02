@@ -10,8 +10,8 @@ Mount floor (host rootfs otherwise unchanged):
 
 - protected canonical checkout, its Git common directory and every linked
   worktree: read-only;
-- Git object store, loose tags, remote-tracking refs and ``FETCH_HEAD`` of every
-  governed repository: writable, so fetch, push and tag creation work;
+- Git object store, remote-tracking refs and ``FETCH_HEAD``: writable for fetch and push;
+- release tags: created through a private Git tag transaction on the named repository;
 - linked worktrees held by this session (re-confirmed by ``check``): writable,
   together with their own Git admin directory and the repository's branch refs;
 - when the command starts inside a protected canonical checkout, the trusted
@@ -24,12 +24,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import shutil
+import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .git_backend import git_environment
 from .models import ControllerError, WriterHolder
 from .store import MetadataStore
 from .writer_lease import resolve_holder, same_holder
@@ -186,10 +191,6 @@ def mount_arguments(
         vanishable.update(path for path in repository.linked if path not in writable)
         held = [path for path in repository.linked if path in writable]
         read_write.extend(repository.common_dir / name for name in _COMMON_WRITABLE)
-        # Creating an annotated tag locks only its loose ref, even after pack-refs.
-        tags = repository.common_dir / "refs/tags"
-        if tags.is_dir() and tags.resolve() == tags:
-            read_write.append(tags)
         # repo.lock stays writable so read-only Controller queries can take their shared flock.
         read_write.append(MetadataStore(repository.common_dir).lock_file)
         if held:
@@ -222,12 +223,12 @@ def build_argv(
     client_id: str,
     session_id: str,
     cwd: Path,
-    roots: tuple[Path, ...] | None = None,
+    repositories: list[GovernedRepository],
+    release_tag: bool = False,
 ) -> list[str]:
     bwrap = shutil.which("bwrap")
     if bwrap is None:
         raise ControllerError("SANDBOX_UNAVAILABLE", "bwrap is required for floor-exec")
-    repositories = discover(roots if roots is not None else search_roots())
     selector = f"ancestor:{client_id}"
     writable: set[Path] = set()
     try:
@@ -235,7 +236,7 @@ def build_argv(
     except ControllerError:
         # No live client ancestor means nothing can be held: all governed paths stay read-only.
         holder = None
-    if holder is not None:
+    if holder is not None and not release_tag:
         for repository in repositories:
             writable.update(
                 held_worktrees(
@@ -258,6 +259,123 @@ def build_argv(
     ]  # fmt: skip
 
 
+@dataclass(frozen=True)
+class ReleaseTag:
+    checkout: Path
+    common: Path
+    name: str
+    revision: str
+    messages: tuple[str, ...]
+
+
+def _release_tag(script: str, cwd: Path, repositories: list[GovernedRepository]) -> ReleaseTag | None:
+    # Only literal annotated version-tag creates use the private transaction. The
+    # ordinary shell still handles other Git syntax with the usual read-only refs.
+    if not script.lstrip().startswith(("git ", "/usr/bin/git ")):
+        return None
+    unquoted = re.sub(r"'[^']*'|\"[^\"\\$`]*\"", "x", script)
+    if any(ch in unquoted for ch in "\\$`\n;&|<>(){}*?[]#~'\""):
+        return None
+    try:
+        words = shlex.split(script)
+    except ValueError:
+        return None
+    if not words or words.pop(0) not in {"git", "/usr/bin/git"}:
+        return None
+    checkout = cwd
+    if words[:1] == ["-C"] and len(words) >= 2:
+        checkout = (cwd / words[1]).resolve()
+        del words[:2]
+    if words[:1] != ["tag"]:
+        return None
+    annotated = False
+    names, messages = [], []
+    args = iter(words[1:])
+    for word in args:
+        if word in {"-a", "--annotate"}:
+            annotated = True
+        elif word in {"-m", "--message"}:
+            message = next(args, None)
+            if message is None:
+                return None
+            messages.append(message)
+        else:
+            names.append(word)
+    if not annotated or len(names) not in (1, 2) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", names[0]):
+        return None
+    revision = names[1] if len(names) == 2 else "HEAD"
+    if revision != "HEAD" and not re.fullmatch(r"[0-9a-fA-F]{4,40}", revision):
+        return None
+    for repo in repositories:
+        if checkout == repo.canonical or checkout in repo.linked:
+            return ReleaseTag(checkout, repo.common_dir, names[0], revision, tuple(messages))
+    return None
+
+
+def _create_release_tag(request: ReleaseTag, launch: list[str]) -> int:
+    """Git creates the annotation under the floor. Publish only a new tag by CAS."""
+    floor = launch[:launch.index("--")]
+    git_env = git_environment()
+    git = ["/usr/bin/git", "--no-replace-objects", "-C", str(request.checkout)]
+
+    def read_git(*args: str) -> str:
+        return subprocess.check_output([*floor, "--", *git, *args], env=git_env, text=True).removesuffix("\n")
+
+    commit = read_git("rev-parse", "--verify", "--end-of-options", f"{request.revision}^{{commit}}")
+    real_tags = request.common / "refs/tags"
+    if real_tags.resolve() != real_tags or not real_tags.is_dir():
+        raise ControllerError("INVALID_TAG_DIRECTORY", "release tag directory is not a real Git directory")
+    with tempfile.TemporaryDirectory(prefix="wc-release-tag-") as directory:
+        admin = Path(directory)
+        tags = admin / "tags"
+        tags.mkdir()
+        # A private Git administrative directory lets the configured editor write
+        # TAG_EDITMSG. The repository's objects, config and hooks are still used.
+        (admin / "commondir").write_text(str(request.common) + "\n")
+        (admin / "HEAD").write_text(commit + "\n")
+        # Object preparation has private refs. Real reference hooks run at the final CAS.
+        private_hooks = admin / "private-hooks"
+        private_hooks.mkdir()
+        options = [arg for msg in request.messages for arg in ("-m", msg)]
+        private_git = [
+            *floor, "--bind", str(tags), str(real_tags),
+            "--setenv", "GIT_DIR", str(admin), "--setenv", "GIT_COMMON_DIR", str(request.common),
+            "--setenv", "GIT_WORK_TREE", str(request.checkout), "--", *git,
+            "-c", f"core.hooksPath={private_hooks}",
+        ]
+        result = subprocess.run(
+            [*private_git, "tag", "-a", *options, "--", request.name, commit], env=git_env, check=False
+        )
+        if result.returncode:
+            return result.returncode
+        oid = subprocess.check_output(
+            [*private_git, "rev-parse", "--verify", f"refs/tags/{request.name}^{{tag}}"],
+            env=git_env, text=True,
+        ).strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", oid) or read_git("rev-parse", f"{oid}^{{commit}}") != commit:
+            raise ControllerError("INVALID_RELEASE_TAG", "annotation does not identify the requested commit")
+        # The final Git process can lock the new ref in its one destination. Its
+        # reference-transaction hook receives Git's original stdin, phase and exit
+        # semantics, inside the normal read-only tag mount. No shell has the grant.
+        hook_path = read_git("rev-parse", "--path-format=absolute", "--git-path", "hooks/reference-transaction")
+        with tempfile.TemporaryDirectory(prefix="wc-tag-hooks-") as hooks:
+            forward = Path(hooks) / "reference-transaction"
+            hook = shlex.quote(hook_path)
+            tags_arg = shlex.quote(str(real_tags))
+            forward.write_text(
+                f"#!/bin/sh\nif [ ! -x {hook} ]; then exit 0; fi\n"
+                f"unset GIT_CONFIG_PARAMETERS\n"
+                f"exec {shlex.quote(floor[0])} --bind / / --ro-bind {tags_arg} {tags_arg} "
+                f"-- {hook} \"$@\"\n"
+            )
+            forward.chmod(0o700)
+            return subprocess.run([
+                *floor, "--bind", str(real_tags), str(real_tags), "--ro-bind", hooks, hooks,
+                "--", *git, "-c", f"core.hooksPath={hooks}", "update-ref", "--no-deref",
+                f"refs/tags/{request.name}", oid, "0" * 40,
+            ], env=git_env, check=False).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="worktree-controller writer-session floor-exec")
     parser.add_argument("--client-id", required=True)
@@ -272,13 +390,20 @@ def main(argv: list[str] | None = None) -> int:
         # Lets the client's own shell follow a `cd` made inside the namespace.
         script = f'{script}\n__wc_rc=$?; pwd -P >{_quote(str(parsed.report_cwd))}; exit "$__wc_rc"'
     try:
+        repositories = discover(search_roots())
+        tag = _release_tag(parsed.script, cwd, repositories)
+        protected_cwd = any(r.protected and _within(cwd, r.canonical) for r in repositories)
         launch = build_argv(
             script,
             client_id=parsed.client_id,
             session_id=parsed.session_id,
-            cwd=cwd,
+            cwd=tag.checkout if tag and not protected_cwd else cwd,
+            repositories=repositories,
+            release_tag=tag is not None,
         )
-    except (ControllerError, OSError) as exc:
+        if tag is not None and not parsed.explain:
+            return _create_release_tag(tag, launch)
+    except (ControllerError, OSError, subprocess.CalledProcessError) as exc:
         code = getattr(exc, "code", type(exc).__name__)
         print(f"REFUSED: floor-exec {code}: {exc}", file=sys.stderr)
         return 2

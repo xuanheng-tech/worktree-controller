@@ -21,7 +21,7 @@ This complete delivery example also uses these public tools:
 - [Git Finalizer 1.9.3](https://github.com/xuanheng-tech/git-finalizer#installation): download its
   published release tarball and checksum file, verify them, and keep all `git-finalize*` companions
   together as its installation instructions describe. It is not a PyPI package.
-- [Snapshot Runner 2.5.11](https://github.com/xuanheng-tech/snapshot-runner#requirements-and-installation):
+- [Snapshot Runner 2.7.2](https://github.com/xuanheng-tech/snapshot-runner#requirements-and-installation):
   install its PyPI package in a separate virtual environment. Its own interpreter needs
   Python 3.12.13 or a later supported version; using Python 3.12.13+ for both environments meets
   WC's Python 3.12 requirement too. WC's core Python requirement is unchanged.
@@ -31,7 +31,7 @@ For example, with a suitable Python 3.12 already installed and a new `runner-ven
 ```bash
 python3.12 --version
 python3.12 -m venv /absolute/path/to/runner-venv
-/absolute/path/to/runner-venv/bin/python -m pip install 'snapshot-runner==2.5.11'
+/absolute/path/to/runner-venv/bin/python -m pip install 'snapshot-runner==2.7.2'
 ```
 
 Use the WC environment's Python to run the example. Pass the two installed entrypoints
