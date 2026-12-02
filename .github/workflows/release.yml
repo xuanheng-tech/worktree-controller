@@ -67,6 +67,9 @@ jobs:
         if: inputs.tag == 'v1.41.0' || inputs.tag == 'v1.41.1'
         id: legacy
         run: |
+          # The immutable hook assertion expects Ubuntu 24.04's Git transaction phases.
+          sudo apt-get install -y --allow-downgrades --no-install-recommends git/noble-updates git-man/noble-updates
+          git --version
           controller=(uv run --project automation --locked --python 3.12 --no-env-file worktree-controller)
           "${controller[@]}" adopt --repo source --path "$GITHUB_WORKSPACE/source" \
             --task-key release-control --authority-key release-control --module release \
