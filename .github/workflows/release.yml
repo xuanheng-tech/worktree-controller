@@ -53,6 +53,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / -- /bin/true
       - name: Set up uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -60,13 +61,28 @@ jobs:
           version: "0.11.15"
           python-version: "3.12"
           enable-cache: false
+      # These tagged suites inherit pytest's cwd when launching standalone sessions.
+      # Keep their original tests and build gate intact in a disposable audit checkout.
+      - name: Prepare audit checkout for historical session fixtures
+        if: inputs.tag == 'v1.41.0' || inputs.tag == 'v1.41.1'
+        id: legacy
+        run: |
+          controller=(uv run --project automation --locked --python 3.12 --no-env-file worktree-controller)
+          "${controller[@]}" adopt --repo source --path "$GITHUB_WORKSPACE/source" \
+            --task-key release-control --authority-key release-control --module release \
+            --role canonical --owner release-job --lifecycle ACTIVE
+          "${controller[@]}" acquire --repo source --path "$RUNNER_TEMP/tag-check" \
+            --task-key release-check --authority-key release-check --module release \
+            --role audit --owner release-job --branch release-check --base-ref HEAD
+          echo "source=$RUNNER_TEMP/tag-check" >> "$GITHUB_OUTPUT"
       - name: Check, build and freeze distributions
         env:
+          RELEASE_SOURCE: ${{ steps.legacy.outputs.source || format('{0}/source', github.workspace) }}
           RELEASE_TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           uv run --no-project --no-env-file --python 3.12 python automation/scripts/release-project prepare \
-            --source "$GITHUB_WORKSPACE/source" --tag "$RELEASE_TAG" \
+            --source "$RELEASE_SOURCE" --tag "$RELEASE_TAG" \
             --work-dir "$RUNNER_TEMP/release-checks" --bundle "$RUNNER_TEMP/release-bundle"
       - name: Read-only destination audit
         env:
