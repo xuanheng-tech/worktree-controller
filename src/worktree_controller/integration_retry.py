@@ -17,9 +17,10 @@ from .semantics import (
     integration_intent_abandoned,
     integration_prerequisite,
     integration_queue_order,
+    latest_preparation_event,
     scope_digest,
     scopes_overlap,
-    unallocated_integration_conflict,
+    unallocated_conflict_event,
 )
 from .store import MetadataStore
 from .transaction_scope import conflicts
@@ -123,7 +124,8 @@ def _failure(
     store: MetadataStore,
     intent: IntegrationIntent,
 ) -> dict[str, Any]:
-    if unallocated_integration_conflict(intent):
+    conflict = unallocated_conflict_event(intent)
+    if conflict is not None:
         if any(r.intent_id == intent.intent_id for r in snapshot.publication_receipts.values()):
             raise ControllerError("RETRY_ALREADY_PUBLISHED", "published intents cannot retry")
         # An earlier attempt's candidate may remain only as a released record.
@@ -132,7 +134,7 @@ def _failure(
             raise ControllerError("RETRY_CANDIDATE_IN_USE", "unallocated failure has a live candidate")
         return {
             "kind": "unallocated_conflict",
-            "failure_event": intent.history[-1],
+            "failure_event": conflict,
             "failure_reason": intent.blocked_reason,
             "failed_base_oid": resolve_commit(repository.canonical_path, intent.base_main_oid),
         }
@@ -167,23 +169,24 @@ def _failure(
             "RETRY_FAILURE_EVIDENCE_MISSING", "one exact abort receipt is required"
         )
     path, abort = matches[0]
+    event, abort_owner = latest_preparation_event(intent)
     allocation = abort.get("allocation_id")
     record = snapshot.records.get(allocation)
     if (
         abort.get("repository_id") != snapshot.repository_id
-        or abort.get("owner") != intent.owner
+        or abort.get("owner") != abort_owner
         or abort.get("failure_reason") != intent.blocked_reason
         or tuple(abort.get("source_allocations", [])) != intent.source_allocations
         or tuple(abort.get("source_handoffs", [])) != intent.source_handoffs
         or tuple(abort.get("source_branches", [])) != intent.source_branches
         or tuple(abort.get("source_finalizer_record_ids", [])) != intent.source_finalizer_record_ids
-        or not any(event.get("event") == "PREPARATION_ABORTED" for event in intent.history)
+        or event.get("event") != "PREPARATION_ABORTED"
         or record is None
         or record.role != "integration"
         or record.lifecycle != "RELEASED"
         or record.task_key != intent.task_key
         or not any(
-            event.get("event") == "INTEGRATION_ABORTED" and event.get("owner") == intent.owner
+            event.get("event") == "INTEGRATION_ABORTED" and event.get("owner") == abort_owner
             for event in record.history
         )
         or record.task_commit != intent.candidate_oid
@@ -200,7 +203,7 @@ def _failure(
             "RETRY_RELEASE_EVIDENCE_MISSING", "failed candidate has no exact release"
         )
     _release_view(snapshot, releases[0], record, project=False)
-    if snapshot.release_plans[releases[0].plan_id].owner != intent.owner:
+    if snapshot.release_plans[releases[0].plan_id].owner != abort_owner:
         raise ControllerError("OWNER_MISMATCH", "failed candidate release owner differs")
     if conflicts(store, allocation=allocation, target=Path(releases[0].target_path)):
         raise ControllerError("BLOCK_TRANSACTION", "failed candidate has unfinished effects")

@@ -718,7 +718,10 @@ background --apply` beside `reconcile-writers`, which first moves provably dead 
 - `integration-adopt`: transfer an unfinished intent whose owning session is gone to a new owner
   (`--expected-owner`, `--new-owner`, `--actor`, `--reason`); refused while that owner or the
   candidate has a live writer, during publication, or for terminal intents. Frozen evidence and
-  queue position are kept.
+  queue position are kept. The new owner can retry a recorded pre-allocation conflict or a
+  released, aborted candidate. Obtain a fresh retry plan after adoption. Its failure evidence
+  refers to the original preparation. An adopted pending merge can be reclaimed and resolved
+  against its recorded base and source.
 - `integration-abort` / `integration-abandon`: terminate a failed or owner-aborted integration
   preparation, or one whose preparation is already gone.
 - `integration-retry`: plan/CAS a retry of the original failed intent after its aborted candidate

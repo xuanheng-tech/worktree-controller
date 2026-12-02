@@ -146,6 +146,19 @@ def effective_intent_state(snapshot: MetadataSnapshot, intent: IntegrationIntent
     return "ABANDONED" if integration_intent_abandoned(intent) else intent.state
 
 
+def latest_preparation_event(intent: IntegrationIntent) -> tuple[dict[str, Any], str]:
+    """Read the latest preparation event with the owner who held the intent at that point."""
+    owner = intent.owner
+    for event in reversed(intent.history):
+        if event.get("event") == "OWNER_ADOPTED":
+            if event.get("owner") != owner or not event.get("previous_owner"):
+                raise ControllerError("INVALID_METADATA", "intent adoption history has inconsistent owners")
+            owner = event["previous_owner"]
+        elif event.get("event") != "RETRY_PREREQUISITE_BOUND":
+            return event, owner
+    return {}, owner
+
+
 def _current_attempt(intent: IntegrationIntent) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split history at the last formal retry: (earlier attempts, current attempt)."""
     history = list(intent.history)
@@ -156,17 +169,19 @@ def _current_attempt(intent: IntegrationIntent) -> tuple[list[dict[str, Any]], l
     return history[: starts[-1]], history[starts[-1]:]
 
 
-def unallocated_integration_conflict(intent: IntegrationIntent) -> bool:
+def unallocated_conflict_event(intent: IntegrationIntent) -> dict[str, Any] | None:
     """Recognize the producer's pre-allocation failure, never infer a missing release.
 
     Only the current attempt must be unclaimed. An earlier attempt counts only when
     it ended in a formal abort before the retry; the retry path itself rechecks that
     its candidate was released.
     """
+    if intent.state != "ATTENTION_REQUIRED":
+        return None
     earlier, current = _current_attempt(intent)
-    return (
-        intent.state == "ATTENTION_REQUIRED"
-        and intent.allocation_id is None
+    event, _ = latest_preparation_event(intent)
+    if (
+        intent.allocation_id is None
         and intent.candidate_oid is None
         and (intent.revision == 0 or bool(earlier))
         and intent.claimed_at is None
@@ -177,14 +192,15 @@ def unallocated_integration_conflict(intent: IntegrationIntent) -> bool:
         and intent.released_at is None
         and bool(intent.base_main_oid)
         and bool(intent.blocked_reason)
-        and bool(current)
-        and current[-1].get("event") == "INTEGRATION_CONFLICT_BLOCKED"
+        and event.get("event") == "INTEGRATION_CONFLICT_BLOCKED"
         and not any(event.get("event") == "CANDIDATE_CLAIMED" for event in current)
         and (
             not any(event.get("event") == "CANDIDATE_CLAIMED" for event in earlier)
             or any(event.get("event") == "PREPARATION_ABORTED" for event in earlier)
         )
-    )
+    ):
+        return event
+    return None
 
 
 def integration_prerequisite(intent: IntegrationIntent) -> str | None:

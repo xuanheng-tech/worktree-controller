@@ -9,7 +9,7 @@ from typing import Any
 from .git_backend import commits_with_parents, inventory
 from .integration_retry import _sources
 from .models import ControllerError
-from .semantics import integration_candidate_issues, intent_for_allocation
+from .semantics import integration_candidate_issues, intent_for_allocation, latest_preparation_event
 from .store import MetadataStore
 
 
@@ -59,7 +59,7 @@ def resolve_integration(
             raise ControllerError(
                 "PUBLICATION_LEASE_HELD", "resolution cannot change publication authority"
             )
-        event = intent.history[-1] if intent.history else {}
+        event, _ = latest_preparation_event(intent)
         if (
             event.get("event") != "CANDIDATE_CLAIMED"
             or len(intent.source_handoffs) != 1

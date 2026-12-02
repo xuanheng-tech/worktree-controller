@@ -48,7 +48,7 @@ from .semantics import (
     normalize_scope_paths,
     path_scope_issues,
     publication_ref,
-    unallocated_integration_conflict,
+    unallocated_conflict_event,
 )
 from .semantics import record_for as _record_for
 from .store import TIMEZONE, MetadataStore, new_record
@@ -1666,7 +1666,7 @@ def _semantic_warnings(
         effective_state = effective_intent_state(snapshot, intent)
         if effective_state in {"QUEUED", "WAITING_SCOPE", "ABANDONED"}:
             continue
-        if unallocated_integration_conflict(intent):
+        if unallocated_conflict_event(intent) is not None:
             warnings.append(_warning(
                 "INTEGRATION_CONFLICT_PENDING",
                 "pre-allocation conflict needs owner retry and explicit resolution",

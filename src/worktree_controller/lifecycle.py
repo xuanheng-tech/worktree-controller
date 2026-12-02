@@ -99,6 +99,7 @@ from .semantics import (
     integration_prerequisite,
     integration_queue_order,
     integration_source_evidence,
+    latest_preparation_event,
     normalize_scope_paths,
     path_in_scopes,
     path_scope_issues,
@@ -1046,7 +1047,7 @@ def _reuse_integration_claim(
             raise ControllerError("INTEGRATION_INTENT_MISMATCH", "claim differs from its bound candidate")
         if item.detached or not item.clean or item.head != intent.candidate_oid:
             raise ControllerError("CANDIDATE_IDENTITY_MISMATCH", "claimed candidate changed")
-        event = intent.history[-1] if intent.history else {}
+        event, _ = latest_preparation_event(intent)
         pending_merge = (
             event.get("event") == "CANDIDATE_CLAIMED"
             and len(intent.source_handoffs) == 1

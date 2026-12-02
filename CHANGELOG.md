@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.41.1
+
+- Keep conflict and abort evidence available to the new integration owner after adoption.
+  Retry plans record the original failure. The new owner can reclaim and resolve a pending merge.
+
 ## 1.41.0
 
 - Create annotated release tags under the shell floor and preserve existing loose and packed tags. Recognize quoted multiline arguments in direct governance commands.

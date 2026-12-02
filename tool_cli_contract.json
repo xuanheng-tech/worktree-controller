@@ -1142,7 +1142,7 @@
   "session_launcher_entrypoint": "worktree-session",
   "session_entrypoint": "worktree-session-end",
   "tool_name": "worktree-controller",
-  "tool_version": "1.41.0",
+  "tool_version": "1.41.1",
   "delivered_closeout_version": 1,
   "retained_archive_version": 1,
   "retention_convergence_version": 2,
@@ -1747,7 +1747,8 @@
   "integration_conflict_resolution_version": 2,
   "integration_conflict_resolution_contract": {
     "contract": "integration-conflict-resolution/v2",
-    "retry": "integration-retry also accepts exact unallocated INTEGRATION_CONFLICT_BLOCKED history; original owner/source/scope/queue and plan CAS remain mandatory",
+    "retry": "integration-retry also accepts exact unallocated INTEGRATION_CONFLICT_BLOCKED history; the current owner must obtain a plan for the same frozen source, scope and queue position",
+    "adoption": "Owner transfers preserve the latest preparation failure and pending merge claim. Abort and release receipts identify the owner at failure.",
     "retried_attempts": "v2 judges the attempt after the last PREPARATION_RETRY_QUEUED: it must be unclaimed, every earlier claimed attempt must have ended in PREPARATION_ABORTED, and only RELEASED earlier candidates may remain",
     "claim": "integration-claim --intent-id ID --resolve-conflicts verifies an actual single-source conflict, honors queue/capacity and allocates the pinned main with a pending frozen merge identity",
     "resolution": "caller resolves only frozen scope and commits via Finalizer; integration-resolve requires exact owner/record/head, clean checkout, exact main/source merge parents and unchanged source evidence",
