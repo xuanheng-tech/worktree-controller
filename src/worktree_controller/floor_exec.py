@@ -36,14 +36,12 @@ from .writer_lease import resolve_holder, same_holder
 
 FLOOR_EXEC_VERSION = 1
 FLOOR_ENV_MARKER = "CONTROLLER_FLOOR"
-# repo.lock stays writable so read-only Controller queries can take their shared flock.
 _COMMON_WRITABLE = (
     "objects",
     "refs/remotes",
     "logs/refs/remotes",
     "FETCH_HEAD",
     "shallow",
-    "worktree-controller/repo.lock",
 )
 _HELD_WRITABLE = ("refs/heads", "logs/refs/heads", "packed-refs", "ORIG_HEAD")
 _CANONICAL_HOST_DIRS = ("bin", ".local/bin", ".local/share/uv/tools", ".config/worktree-controller")
@@ -184,6 +182,8 @@ def mount_arguments(
         read_only.extend(repository.linked)
         held = [path for path in repository.linked if path in writable]
         read_write.extend(repository.common_dir / name for name in _COMMON_WRITABLE)
+        # repo.lock stays writable so read-only Controller queries can take their shared flock.
+        read_write.append(MetadataStore(repository.common_dir).lock_file)
         if held:
             read_write.extend(repository.common_dir / name for name in _HELD_WRITABLE)
             for path in held:

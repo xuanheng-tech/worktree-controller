@@ -872,8 +872,8 @@ class _RefIsolationStage:
     writes, EBUSY on Git lock-rename/unlink), and syncs ONLY ``allowed_branch``
     back to the host repository after validating it is a real commit OID.
 
-    ``packed-refs``, ``refs/remotes/*``, ``refs/tags/*``, ``config``, ``hooks``,
-    ``HEAD``, and sibling worktree gitdirs remain strictly kernel read-only.
+    ``packed-refs``, ``refs/tags/*``, ``config``, ``hooks``, ``HEAD``, and sibling
+    worktree gitdirs remain strictly kernel read-only.
     """
 
     def __init__(self, common_dir: Path, *, allowed_branch: str | None) -> None:
@@ -1068,9 +1068,11 @@ def _worktree_mount_isolation_command(
     - Default / ``auto`` (``strict_rootfs=False``): keeps host rootfs + host ``/proc``
       intact while mounting canonical checkout, sibling linked worktrees, and
       ``common_dir`` (``.git/config``, ``.git/hooks``, ``.git/HEAD``,
-      ``.git/packed-refs``, ``.git/refs/remotes``, ``.git/refs/tags``,
-      ``.git/worktrees/<sibling>``, ``.git/worktree-controller/*``) strictly kernel
-      read-only (``--ro-bind`` -> EROFS).
+      ``.git/packed-refs``, ``.git/refs/tags``, ``.git/worktrees/<sibling>``,
+      ``.git/worktree-controller/*``) strictly kernel read-only (``--ro-bind`` ->
+      EROFS). Remote-tracking refs and ``FETCH_HEAD`` stay writable so ``git fetch``
+      and Git Finalizer publication work; they are caches of remote state that
+      publication re-verifies with ``ls-remote``.
     - Explicit ``bwrap`` (``strict_rootfs=True``): strictly NARROWS the floor with
       ``--ro-bind / /``, ``--proc /proc`` (without ``--unshare-pid`` so host PID
       lineage remains visible), and ``--tmpfs /tmp``, while applying the exact same
@@ -1134,15 +1136,15 @@ def _worktree_mount_isolation_command(
         argv.extend(["--ro-bind", str(ro_root), str(ro_root)])
 
     # Allow only the minimal Git shared subpaths needed for linked-worktree Git ops
-    # (objects + this worktree's own gitdir + optional shallow/modules), plus the
-    # 0-byte advisory repo.lock file so read-only host-check/status flock works while
-    # all Controller metadata, config, hooks, HEAD, packed-refs, refs/remotes, and
-    # refs/tags remain strictly kernel read-only.
+    # (objects + remote-tracking refs/FETCH_HEAD for fetch + this worktree's own
+    # gitdir + optional shallow/modules), plus the 0-byte advisory repo.lock file so
+    # read-only host-check/status flock works while all Controller metadata, config,
+    # hooks, HEAD, packed-refs and refs/tags remain strictly kernel read-only.
     rw_paths: list[Path] = []
     wt_gitdir = _resolve_linked_gitdir(target_wt)
     if wt_gitdir is not None and wt_gitdir.exists():
         rw_paths.append(wt_gitdir)
-    for sub in ("objects", "shallow", "modules"):
+    for sub in ("objects", "refs/remotes", "logs/refs/remotes", "FETCH_HEAD", "shallow", "modules"):
         sub_path = common_dir / sub
         if sub_path.exists():
             rw_paths.append(sub_path)

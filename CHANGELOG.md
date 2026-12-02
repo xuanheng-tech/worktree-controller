@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.38.0
+
+- **`controller-self-update`**: a fixed entry agents use instead of a trusted host terminal to
+  activate Controller releases. It only activates the commit `origin/main` names right now,
+  after `canonical-refresh` has put the Controller canonical checkout on exactly that commit,
+  with site parameters read from the host-owned `~/.config/worktree-controller/rollout.toml`
+  (`schema_version`, `repo`, `git_source`, `governed`, optional `toolchain_compatibility`),
+  never from the caller's environment. It backs up the consumer hooks, runs
+  `controller-activate stage`/`activate` and `install-controller-consumers` with `--check`,
+  restores the hooks and rolls back to the previous runtime when the consumer step fails,
+  and writes a JSON receipt under `~/.local/state/worktree-controller-rollout`.
+  `install-controller-consumers` installs it as `~/bin/controller-self-update`; the consumer
+  hooks run a plain call of it outside the floor.
+- **Floor exemptions for host tools**: plain calls of `research-workspace`, `agent-session`
+  and `tool-skill-sync` (verified host installs) and of `/usr/bin/sudo` run outside the
+  floor. Inside its user namespace root-owned files read as `nobody` and `no_new_privs`
+  blocks setuid, which broke `sudo` and those tools' root-ownership checks; they enforce
+  their own source, symlink and sensitive-path rules.
+- **Floor**: binds the real Controller lock file (`worktree-controller/v1/repo.lock`), so
+  read-only Controller queries work inside floored shell calls instead of failing with
+  `CURRENT_LOCK_ACCESS_EROFS`.
+- **Governed `worktree-session` sandbox**: remote-tracking refs (`refs/remotes`,
+  `logs/refs/remotes`) and `FETCH_HEAD` are writable, so `git fetch` and Git Finalizer
+  publication work when the remote has gained a branch. They cache remote state that
+  publication re-verifies with `ls-remote`; branch refs, tags, `packed-refs`, config, hooks
+  and Controller metadata stay read-only.
+- CLI contract (`62`), capabilities and storage layout (`5`) are unchanged.
+
 ## 1.37.0
 
 - **Kernel write floor for agent shell calls (`writer-session floor-exec`)**: the Claude and

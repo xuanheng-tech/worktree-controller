@@ -365,7 +365,7 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
                 tmp_path, entry_name=entry, event="PreToolUse", payload=payload,
                 fake_home=fake_home, extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True, command=command)
 
         denied_commands = [
             # Excluded host-admin verbs
@@ -422,7 +422,7 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
                 tmp_path, entry_name=entry, event="PreToolUse", payload=payload,
                 fake_home=fake_home, extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False, command=command)
 
 
 @pytest.mark.parametrize("client", ["agy", "claude", "codex", "grok"])

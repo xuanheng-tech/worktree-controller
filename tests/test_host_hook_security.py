@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import runpy
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -1090,7 +1091,7 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True, command=command)
             assert _read_calls(log_file) == []
 
         fake_evil_bin = tmp_path / "evil/research-workspace"
@@ -1147,7 +1148,7 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False, command=command)
 
         # Untrusted PATH shadowing bare `research-workspace` must fail closed.
         shadow_env = {"PATH": f"{fake_evil_bin.parent}:{fake_home / '.local/bin'}:{os.environ.get('PATH', '')}"}
@@ -1196,12 +1197,28 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
         _assert_shell_decision(client, res_writable, allow=False)
 
 
-def _assert_shell_decision(client: str, res: subprocess.CompletedProcess[str], *, allow: bool) -> None:
-    """Classifier verdict for clients still on it; floor clients run every shell call under the floor."""
-    if client in FLOOR_CLIENTS:
-        _assert_floor_rewrite(client, res)
-    else:
+def _assert_shell_decision(
+    client: str, res: subprocess.CompletedProcess[str], *, allow: bool, command: str | None = None
+) -> None:
+    """Classifier verdict for clients still on it; floor clients run every shell call under
+    the floor except one plain call of a floor-exempt trusted tool, which passes through."""
+    if client not in FLOOR_CLIENTS:
         _assert_hook_decision(client, res, allow=allow)
+        return
+    if command is not None and "hookSpecificOutput" not in res.stdout:
+        # Passing through unrewritten is reserved for one plain call of an exempt tool;
+        # whether its path is the trusted install is covered by the consumer's own tests.
+        assert res.returncode == 0, res.stderr
+        assert _floor_exempt_plain_call(command), f"{command!r} escaped the floor"
+        return
+    _assert_floor_rewrite(client, res)
+
+
+def _floor_exempt_plain_call(command: str) -> bool:
+    consumer = runpy.run_path(str(ROOT / "scripts/controller-consumer"))
+    if not consumer["_is_simple_command"](command):
+        return False
+    return Path(shlex.split(command)[0]).name in consumer["_FLOOR_EXEMPT_EXECUTABLES"]
 
 
 def _install_fake_user_cli(fake_home: Path, rel_dir: str, name: str, *, mode: int = 0o755) -> Path:
@@ -1296,7 +1313,7 @@ def test_canonical_compound_readonly_discovery_and_refusal_guidance(
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True, command=command)
             assert _read_calls(log_file) == []
 
         denied_commands = [
@@ -1402,7 +1419,7 @@ def test_canonical_compound_readonly_discovery_and_refusal_guidance(
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False, command=command)
             if client in FLOOR_CLIENTS:
                 continue
             reason = _refusal_text(client, res)
@@ -1488,7 +1505,7 @@ allow_positional = false
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True, command=command)
             assert _read_calls(log_file) == []
 
         denied_in_repo_a = [
@@ -1527,7 +1544,7 @@ allow_positional = false
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False, command=command)
 
         # Repo-scoped rule for repo_a must NEVER admit commands in repo_b.
         for command in ("gov-scope show", "gov-nexus brief --repo ."):
@@ -1540,7 +1557,7 @@ allow_positional = false
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False, command=command)
 
         # Canonical session cannot modify hook config or trusted bin dirs via write tools (direct or symlink).
         outside_link = tmp_path / "sneaky-config.toml"

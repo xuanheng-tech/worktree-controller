@@ -94,6 +94,24 @@ def test_floor_blocks_unheld_governed_writes_and_keeps_reads(tmp_path: Path) -> 
 
 
 @needs_bwrap
+def test_readonly_controller_queries_take_their_lock_under_the_floor(tmp_path: Path) -> None:
+    with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
+        adopt_canonical(repository)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        prefix = _floor_prefix(repository, set(), outside, tmp_path / "home")
+        controller = shutil.which("worktree-controller", path=str(ROOT / ".venv/bin"))
+        query = _run_floor(
+            prefix,
+            f"{controller} status --repo {shlex.quote(str(repository.repo))} --json | cat",
+            outside,
+        )
+        assert query.returncode == 0, query.stderr
+        report = json.loads(query.stdout)
+        assert report["errors"] == [], report["decision"]
+
+
+@needs_bwrap
 def test_floor_lets_the_held_worktree_commit(tmp_path: Path) -> None:
     with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
         adopt_canonical(repository)

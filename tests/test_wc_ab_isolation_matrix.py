@@ -218,10 +218,6 @@ def test_wc_ab_profile_matrix_positive_and_negative(
                 [sys.executable, "-c", f"from pathlib import Path; Path({str(common_dir / 'refs' / 'heads' / sibling_branch)!r}).write_text({(head_after + chr(10))!r})"],
             ),
             (
-                "git_update_ref_remote_origin_main",
-                ["git", "update-ref", "refs/remotes/origin/main", head_after],
-            ),
-            (
                 "git_tag_evil",
                 ["git", "tag", "evil", head_after],
             ),
@@ -269,8 +265,15 @@ def test_wc_ab_profile_matrix_positive_and_negative(
             assert packed_refs_path.read_bytes() == packed_before
             assert git(canon, "rev-parse", "refs/heads/main") == main_oid_before
             assert git(canon, "rev-parse", f"refs/heads/{sibling_branch}") == sibling_oid_before
-            assert git(canon, "rev-parse", "refs/remotes/origin/main") == origin_main_oid_before
             assert not (common_dir / "refs" / "tags" / "evil").exists()
+
+        # Remote-tracking refs are a fetch cache: a session can fetch a branch that
+        # appeared on the remote after the checkout was created. The strict profile
+        # hides the host /tmp holding this local test remote, so it is checked once.
+        if profile is None:
+            _assert_session_fetch_creates_tracking_ref(
+                canon, remote, wt_active, tmp_path, xdg_state, main_oid_before, origin_main_oid_before
+            )
 
         # Verify creating a brand-new arbitrary branch inside sandbox causes ZERO host mutation
         _run_ws(
@@ -287,6 +290,27 @@ def test_wc_ab_profile_matrix_positive_and_negative(
             xdg_state_home=xdg_state,
         )
         assert not (common_dir / "refs" / "heads" / "evil-new-branch").exists()
+
+
+def _assert_session_fetch_creates_tracking_ref(
+    canon, remote, wt_active, tmp_path, xdg_state, main_oid, origin_main_oid
+):
+    git(canon, "push", str(remote), f"{main_oid}:refs/heads/fresh-remote-branch")
+    fetched = _run_ws(
+        [
+            "--path", str(wt_active),
+            "--client-id", "agy",
+            "--session-id", "wcab-default",
+            "--run-id", "pos-fetch",
+            "--",
+            "git", "fetch", "origin",
+        ],
+        cwd=tmp_path,
+        xdg_state_home=xdg_state,
+    )
+    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
+    assert git(canon, "rev-parse", "refs/remotes/origin/fresh-remote-branch") == main_oid
+    assert git(canon, "rev-parse", "refs/remotes/origin/main") == origin_main_oid
 
 
 def test_wc_b_live_sync_updates_host_ref_during_long_running_session(tmp_path: Path) -> None:

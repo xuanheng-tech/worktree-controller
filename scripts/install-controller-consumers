@@ -12,6 +12,9 @@ needs the host's ``~/.config/worktree-controller/floor.toml`` naming the
 directories whose direct children are governed canonical checkouts. The
 installer writes it once from ``--floor-search-root``; an existing file is
 host-owned and never rewritten.
+
+It also installs ``scripts/controller-self-update`` as ``~/bin/controller-self-update``,
+the fixed entry agents use to activate published main and these consumers.
 """
 
 from __future__ import annotations
@@ -29,9 +32,12 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 SOURCE_PATH = Path(__file__).resolve().with_name("controller-consumer")
+SELF_UPDATE_SOURCE = Path(__file__).resolve().with_name("controller-self-update")
+SELF_UPDATE_TARGET = "bin/controller-self-update"
 OWNED_MARKERS = (
     "Worktree Controller consumer adapter",
     "Agent Workspace Controller consumer adapter",
+    "Worktree Controller self-update",
 )
 CONSUMER_TARGETS = (
     ".local/bin/codex-worktree",
@@ -116,6 +122,14 @@ def _is_owned_target(target: Path) -> bool:
     return any(marker in header for marker in OWNED_MARKERS)
 
 
+def _managed_files(home: Path, source: Path, self_update_source: Path) -> list[tuple[Path, bytes]]:
+    """Every installed file with the exact bytes it must hold."""
+    consumer = source.read_bytes()
+    files = [(home / relative, consumer) for relative in CONSUMER_TARGETS]
+    files.append((home / SELF_UPDATE_TARGET, self_update_source.read_bytes()))
+    return files
+
+
 def _preflight_targets(targets: list[Path]) -> None:
     for target in targets:
         if target.is_symlink():
@@ -176,6 +190,7 @@ def check_consumers(
     *,
     home: Path,
     source: Path = SOURCE_PATH,
+    self_update_source: Path = SELF_UPDATE_SOURCE,
     controller: Path | None = None,
     capabilities_probe: Callable[[Path], Mapping[str, object]] = probe_controller_capabilities,
 ) -> dict[str, object]:
@@ -187,8 +202,7 @@ def check_consumers(
     missing_caps = verify_capabilities(required, capabilities_probe(controller_path))
     entries = []
     all_current = True
-    for relative in CONSUMER_TARGETS:
-        target = home / relative
+    for target, wanted in _managed_files(home, source, self_update_source):
         if target.is_symlink():
             state = "refused_symlink"
             actual_sha = None
@@ -205,7 +219,7 @@ def check_consumers(
             actual_bytes = target.read_bytes()
             actual_sha = hashlib.sha256(actual_bytes).hexdigest()
             mode_ok = bool(os.access(target, os.X_OK))
-            if actual_bytes == content and mode_ok:
+            if actual_bytes == wanted and mode_ok:
                 state = "current"
             else:
                 state = "outdated"
@@ -226,6 +240,7 @@ def install_consumers(
     *,
     home: Path,
     source: Path = SOURCE_PATH,
+    self_update_source: Path = SELF_UPDATE_SOURCE,
     controller: Path | None = None,
     dry_run: bool = False,
     floor_search_roots: Sequence[Path] = (),
@@ -249,20 +264,20 @@ def install_consumers(
             f"{floor_path} is missing: pass --floor-search-root <directory holding canonical checkouts>"
         )
     floor_bytes = _floor_config_bytes(floor_search_roots) if floor_state == "missing" else None
-    targets = [home / relative for relative in CONSUMER_TARGETS]
-    _preflight_targets(targets)
+    managed = _managed_files(home, source, self_update_source)
+    _preflight_targets([target for target, _ in managed])
     written: list[str] = []
     unchanged: list[str] = []
     if floor_bytes is not None:
         if not dry_run:
             _atomic_install(floor_path, floor_bytes, mode=0o600)
         written.append(str(floor_path))
-    for target in targets:
-        if target.exists() and target.read_bytes() == content and os.access(target, os.X_OK):
+    for target, wanted in managed:
+        if target.exists() and target.read_bytes() == wanted and os.access(target, os.X_OK):
             unchanged.append(str(target))
             continue
         if not dry_run:
-            _atomic_install(target, content)
+            _atomic_install(target, wanted)
         written.append(str(target))
     return {
         "dry_run": dry_run,

@@ -646,7 +646,8 @@ def test_installer_installs_upgrades_legacy_marker_and_checks_cleanly(
         encoding="utf-8",
     )
 
-    expected_count = len(installer["CONSUMER_TARGETS"])
+    # Every consumer entry point plus the controller-self-update entry.
+    expected_count = len(installer["CONSUMER_TARGETS"]) + 1
     floor_config = tmp_path / installer["FLOOR_CONFIG"]
     roots = (tmp_path / "projects",)
     dry = installer["install_consumers"](
@@ -671,6 +672,9 @@ def test_installer_installs_upgrades_legacy_marker_and_checks_cleanly(
         path = tmp_path / relative
         assert path.read_bytes() == source.read_bytes()
         assert os.access(path, os.X_OK)
+    self_update = tmp_path / installer["SELF_UPDATE_TARGET"]
+    assert self_update.read_bytes() == (ROOT / "scripts/controller-self-update").read_bytes()
+    assert os.access(self_update, os.X_OK)
     assert floor_config.stat().st_mode & 0o777 == 0o600
     assert installer["floor_config_state"](tmp_path) == "current"
     # The file the installer writes is exactly what floor-exec accepts.

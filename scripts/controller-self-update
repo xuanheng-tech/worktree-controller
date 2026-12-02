@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Worktree Controller self-update: activate published main and its consumer hooks.
+
+Agents run this one fixed entry point instead of a trusted host terminal. It only
+activates the commit that ``origin/main`` names right now, and only after the
+Controller canonical checkout has been refreshed to exactly that commit, so the
+rollout scripts it runs are the published ones. Site parameters come from the
+host-owned ``~/.config/worktree-controller/rollout.toml``; the command line and
+environment cannot change them.
+
+Steps: back up consumer hooks, ``controller-activate stage`` and ``activate``
+(which keeps its own rollout gate and post-activation rollback), then
+``install-controller-consumers`` and ``--check``. If the consumer install or check
+fails after a new runtime went live, the previous runtime is reactivated with
+``controller-activate rollback`` and the backed-up hooks are restored.
+Every run writes a JSON receipt under ``~/.local/state/worktree-controller-rollout``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+HOME = Path.home()
+CONFIG = HOME / ".config/worktree-controller/rollout.toml"
+ACTIVE = HOME / ".local/share/worktree-controller/active"
+STATE = HOME / ".local/state/worktree-controller-rollout"
+HOOK_TARGETS = (
+    ".local/bin/codex-worktree",
+    ".local/bin/codex-worktree-session-end",
+    "bin/codex-worktree-writer-lease",
+    "bin/claude-worktree-hook",
+    "bin/claude-worktree",
+    "bin/grok-worktree-hook",
+    "bin/codex-worktree-hook",
+    "bin/agy-worktree-hook",
+)
+
+
+class Refused(RuntimeError):
+    pass
+
+
+def load_config(path: Path = CONFIG) -> dict[str, object]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise Refused(f"{path} is required (schema_version 1: repo, git_source, governed)") from exc
+    repo = data.get("repo")
+    source = data.get("git_source")
+    governed = data.get("governed")
+    catalog = data.get("toolchain_compatibility")
+    if (
+        data.get("schema_version") != 1
+        or not isinstance(repo, str) or not Path(repo).is_absolute()
+        or not isinstance(source, str) or not source
+        or not isinstance(governed, list) or not governed
+        or not all(isinstance(item, str) and Path(item).is_absolute() for item in governed)
+        or (catalog is not None and not (isinstance(catalog, str) and Path(catalog).is_absolute()))
+    ):
+        raise Refused(f"{path}: invalid rollout config")
+    return {"repo": Path(repo), "git_source": source, "governed": governed, "catalog": catalog}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def published_target(repo: Path, requested: str | None) -> str:
+    remote = _git(repo, "ls-remote", "origin", "refs/heads/main").split("\t")[0]
+    if len(remote) != 40:
+        raise Refused("origin main is not readable")
+    if requested is not None and requested != remote:
+        raise Refused(f"--version {requested} is not published origin/main ({remote})")
+    head = _git(repo, "rev-parse", "HEAD")
+    if head != remote:
+        raise Refused(
+            f"canonical {repo} is at {head}, not published main {remote}; "
+            "run worktree-controller canonical-refresh first"
+        )
+    if _git(repo, "status", "--porcelain", "--untracked-files=no"):
+        raise Refused(f"canonical {repo} has tracked modifications")
+    return remote
+
+
+def active_commit() -> str | None:
+    try:
+        return ACTIVE.resolve(strict=True).parent.name
+    except OSError:
+        return None
+
+
+def _run(step: str, argv: list[str], env: dict[str, str], steps: list[dict]) -> None:
+    result = subprocess.run(argv, env=env, capture_output=True, text=True)
+    steps.append({
+        "step": step,
+        "returncode": result.returncode,
+        "output_tail": (result.stdout + result.stderr)[-2000:],
+    })
+    if result.returncode != 0:
+        raise Refused(f"{step} failed with exit {result.returncode}")
+
+
+def self_update(requested: str | None, *, dry_run: bool) -> dict[str, object]:
+    config = load_config()
+    repo = config["repo"]
+    target = published_target(repo, requested)
+    previous = active_commit()
+    receipt: dict[str, object] = {
+        "contract": "controller-self-update/v1",
+        "target": target,
+        "previous": previous,
+        "dry_run": dry_run,
+        "steps": [],
+    }
+    if dry_run:
+        receipt["result"] = "READY"
+        return receipt
+    env = dict(os.environ)
+    env.update({
+        "CONTROLLER_ROLLOUT_REPO": str(repo),
+        "CONTROLLER_ROLLOUT_GIT_SOURCE": config["git_source"],
+        "CONTROLLER_ROLLOUT_GOVERNED": ":".join(config["governed"]),
+    })
+    env.pop("CONTROLLER_ROLLOUT_TOOLCHAIN_COMPATIBILITY", None)
+    if config["catalog"]:
+        env["CONTROLLER_ROLLOUT_TOOLCHAIN_COMPATIBILITY"] = config["catalog"]
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    backup = STATE / f"self-update-hooks-{stamp}"
+    backup.mkdir(parents=True)
+    for relative in HOOK_TARGETS:
+        source = HOME / relative
+        if source.is_file():
+            destination = backup / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+    receipt["hook_backup"] = str(backup)
+    activate = [sys.executable, str(repo / "scripts/controller-activate")]
+    install = [sys.executable, str(repo / "scripts/install-controller-consumers")]
+    steps = receipt["steps"]
+    switched = False
+    try:
+        if previous != target:
+            _run("stage", [*activate, "stage", "--version", target], env, steps)
+            _run("activate", [*activate, "activate", "--version", target,
+                              "--wait-ready-seconds", "60"], env, steps)
+            switched = True
+        _run("install-consumers", install, env, steps)
+        _run("check-consumers", [*install, "--check"], env, steps)
+    except Refused as failure:
+        receipt["result"] = "FAILED"
+        receipt["error"] = str(failure)
+        for relative in HOOK_TARGETS:
+            saved = backup / relative
+            if saved.is_file():
+                staging = (HOME / relative).with_name(f".{saved.name}.restore")
+                shutil.copy2(saved, staging)
+                os.replace(staging, HOME / relative)
+        receipt["hooks_restored"] = True
+        if switched and previous is not None:
+            try:
+                _run("rollback", [*activate, "rollback", "--version", previous,
+                                  "--wait-ready-seconds", "60"], env, steps)
+                receipt["rolled_back_to"] = previous
+            except Refused as rollback_failure:
+                receipt["rollback_error"] = str(rollback_failure)
+        return receipt
+    receipt["result"] = "ACTIVE"
+    receipt["active"] = active_commit()
+    return receipt
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="controller-self-update", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", help="expected published origin/main commit (full OID)")
+    parser.add_argument("--dry-run", action="store_true")
+    arguments = parser.parse_args(argv)
+    try:
+        receipt = self_update(arguments.version, dry_run=arguments.dry_run)
+    except (Refused, OSError, subprocess.CalledProcessError) as exc:
+        print(json.dumps({"contract": "controller-self-update/v1", "result": "REFUSED",
+                          "error": str(exc)}, ensure_ascii=False))
+        return 2
+    if not arguments.dry_run:
+        STATE.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+        path = STATE / f"self-update-{stamp}.json"
+        path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        receipt["receipt"] = str(path)
+    print(json.dumps(receipt, ensure_ascii=False))
+    return 0 if receipt["result"] in {"ACTIVE", "READY"} else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

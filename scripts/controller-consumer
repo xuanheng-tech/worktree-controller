@@ -2176,7 +2176,15 @@ _FLOOR_EXEMPT_EXECUTABLES = frozenset({
     "codex-worktree-writer-lease",
     "git-finalize",
     "snapshot-runner",
+    "controller-self-update",
+    # Host tools that check root ownership, which reads as nobody inside the
+    # floor's user namespace; they enforce their own boundaries.
+    "research-workspace",
+    "agent-session",
+    "tool-skill-sync",
 })
+# setuid programs cannot raise privileges under the floor's no_new_privs.
+_FLOOR_EXEMPT_SYSTEM_EXECUTABLES = {"sudo": Path("/usr/bin/sudo")}
 
 
 def _is_simple_command(command):
@@ -2210,6 +2218,13 @@ def _is_trusted_governance_call(command):
     if not words:
         return False
     name = Path(words[0]).name
+    system = _FLOOR_EXEMPT_SYSTEM_EXECUTABLES.get(name)
+    if system is not None:
+        located = shutil.which(name) if words[0] == name else words[0]
+        try:
+            return located is not None and Path(located).resolve(strict=True) == system
+        except OSError:
+            return False
     return name in _FLOOR_EXEMPT_EXECUTABLES and _is_trusted_user_exe(words[0], name)
 
 
