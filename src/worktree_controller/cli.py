@@ -1084,6 +1084,7 @@ def _main(argv: list[str] | None) -> int:
     _status_mode.__enter__()
     try:
         if parsed.command == "capabilities":
+            from .floor_exec import FLOOR_EXEC_VERSION
             from .writer_session import (
                 HOST_HANDOFF_CONTINUATION_VERSION,
                 HOST_MANAGED_WRITER_SESSION_VERSION,
@@ -1167,6 +1168,7 @@ def _main(argv: list[str] | None) -> int:
                 "typed_cleanup_no_action_version": 1,
                 "typed_cleanup_no_action_receipt_version": 1,
                 "typed_cleanup_verify_boundary_version": 1,
+                "floor_exec_version": FLOOR_EXEC_VERSION,
                 "supported_writer_session_versions": [1, 2],
                 "writer_lease_schema_version": 3,
             }

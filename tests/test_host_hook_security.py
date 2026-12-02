@@ -158,6 +158,17 @@ def _invoke_hook(
     )
 
 
+# Clients whose hooks hand every shell call to the kernel write floor instead of classifying it.
+FLOOR_CLIENTS = frozenset({"claude", "codex"})
+
+
+def _assert_floor_rewrite(client: str, res: subprocess.CompletedProcess[str]) -> None:
+    assert res.returncode == 0, f"{client} floor rewrite failed: {res.stderr}"
+    output = json.loads(res.stdout)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "allow"
+    assert "writer-session floor-exec" in output["updatedInput"]["command"]
+
+
 def _read_calls(log_file: Path) -> list[dict]:
     if not log_file.exists():
         return []
@@ -218,6 +229,14 @@ def test_canonical_blocks_all_non_readonly_bash_fail_closed(tmp_path: Path, clie
             }
             entry_name = "grok-worktree-hook"
         res = _invoke_hook(tmp_path, entry_name=entry_name, event="PreToolUse", payload=payload, fake_home=fake_home)
+        if client in FLOOR_CLIENTS:
+            if command.startswith("worktree-session "):
+                # A plain trusted governance call runs as-is; worktree-session itself refuses a
+                # protected canonical target (writer_session._is_protected_canonical_path).
+                assert res.returncode == 0 and "hookSpecificOutput" not in res.stdout, res.stderr
+            else:
+                _assert_floor_rewrite(client, res)
+            return
         assert res.returncode == 2, f"{client} failed to block canonical command {command!r}: {res.stderr}"
         assert "canonical" in res.stderr.lower()
 
@@ -329,7 +348,8 @@ def test_cross_worktree_writes_always_check_target_worktree_lease(tmp_path: Path
         assert res.returncode == 2
         assert _read_calls(log_file)[0]["args"][:4] == ["writer-session", "check", "grok", str(other_wt.resolve())]
 
-        # (c3) Bash targeting other_wt from outside_dir or canonical -> BLOCKED!
+        # (c3) Bash targeting other_wt from outside_dir or canonical -> runs under the kernel
+        # floor, where other_wt is read-only (proved end to end in test_floor_exec).
         for cmd in (
             f"echo pwn > {other_wt}/README.md",
             f"python3 -c 'open({str(other_wt / 'README.md')!r}, \"w\").write(\"x\")'",
@@ -348,7 +368,7 @@ def test_cross_worktree_writes_always_check_target_worktree_lease(tmp_path: Path
                 },
                 fake_home=fake_home,
             )
-            assert res.returncode == 2, f"Failed to block cross-worktree bash {cmd!r}"
+            _assert_floor_rewrite("claude", res)
 
         # (c4) Symlinks from outside_dir into canonical or other_wt -> CAUGHT!
         res_canon_sym = _invoke_hook(
@@ -540,10 +560,15 @@ def test_codex_hook_pretool_stop_and_session_end(tmp_path: Path) -> None:
             tmp_path, ROOT, allow_paths={str(leased_wt.resolve())}
         )
 
-        # 1. Legitimate readonly Bash and exec_command on canonical -> exit 0, stdout "{}" (no permissionDecision: allow).
-        for tool, tool_input in (
-            ("Bash", {"command": "git status --short"}),
-            ("exec_command", {"cmd": "rg -n README ."}),
+        # 1. Every shell call, readonly or mutating, canonical or linked, is rewritten to run under
+        # the kernel floor; the hook itself no longer decides what a command writes.
+        for cwd, tool, tool_input in (
+            (repository.repo, "Bash", {"command": "git status --short"}),
+            (repository.repo, "exec_command", {"cmd": "rg -n README ."}),
+            (leased_wt, "exec_command", {"cmd": "pytest -q"}),
+            (repository.repo, "Bash", {"command": "echo x > README.md"}),
+            (repository.repo, "exec_command", {"cmd": "python3 -c 'open(\"README.md\",\"w\").write(\"x\")'"}),
+            (other_wt, "exec_command", {"cmd": "touch leaked.txt"}),
         ):
             res = _invoke_hook(
                 tmp_path,
@@ -551,35 +576,17 @@ def test_codex_hook_pretool_stop_and_session_end(tmp_path: Path) -> None:
                 event="PreToolUse",
                 payload={
                     "hook_event_name": "PreToolUse",
-                    "cwd": str(repository.repo),
+                    "cwd": str(cwd),
                     "session_id": "codex-s1",
                     "tool_name": tool,
                     "tool_input": tool_input,
                 },
                 fake_home=fake_home,
             )
-            assert res.returncode == 0
-            out = json.loads(res.stdout)
-            assert out == {}
-            assert "permissionDecision" not in out
+            _assert_floor_rewrite("codex", res)
+        assert _read_calls(log_file) == []
 
-        # 2. Legitimate exec_command and apply_patch in leased_wt -> exit 0, stdout "{}".
-        res_ok_exec = _invoke_hook(
-            tmp_path,
-            entry_name="codex-worktree-hook",
-            event="PreToolUse",
-            payload={
-                "hook_event_name": "PreToolUse",
-                "cwd": str(leased_wt),
-                "session_id": "codex-s1",
-                "tool_name": "exec_command",
-                "tool_input": {"cmd": "pytest -q"},
-            },
-            fake_home=fake_home,
-        )
-        assert res_ok_exec.returncode == 0
-        assert json.loads(res_ok_exec.stdout) == {}
-
+        # 2. Legitimate apply_patch in leased_wt -> exit 0, stdout "{}".
         res_ok_patch = _invoke_hook(
             tmp_path,
             entry_name="codex-worktree-hook",
@@ -598,10 +605,8 @@ def test_codex_hook_pretool_stop_and_session_end(tmp_path: Path) -> None:
         assert res_ok_patch.returncode == 0
         assert json.loads(res_ok_patch.stdout) == {}
 
-        # 3. Canonical mutation via Bash / exec_command / apply_patch -> exit 2 + clear stderr.
+        # 3. Canonical mutation via apply_patch -> exit 2 + clear stderr.
         for tool, tool_input in (
-            ("Bash", {"command": "echo x > README.md"}),
-            ("exec_command", {"cmd": "python3 -c 'open(\"README.md\",\"w\").write(\"x\")'"}),
             (
                 "apply_patch",
                 {"input": f"*** Begin Patch\n*** Update File: {repository.repo}/README.md\n*** End Patch"},
@@ -623,22 +628,7 @@ def test_codex_hook_pretool_stop_and_session_end(tmp_path: Path) -> None:
             assert res.returncode == 2
             assert "canonical" in res.stderr.lower()
 
-        # 4. Unleased other linked worktree via exec_command and multi-target apply_patch -> exit 2.
-        res_other_exec = _invoke_hook(
-            tmp_path,
-            entry_name="codex-worktree-hook",
-            event="PreToolUse",
-            payload={
-                "hook_event_name": "PreToolUse",
-                "cwd": str(other_wt),
-                "session_id": "codex-s1",
-                "tool_name": "exec_command",
-                "tool_input": {"cmd": "touch leaked.txt"},
-            },
-            fake_home=fake_home,
-        )
-        assert res_other_exec.returncode == 2
-
+        # 4. Unleased other linked worktree via multi-target apply_patch -> exit 2.
         res_other_patch = _invoke_hook(
             tmp_path,
             entry_name="codex-worktree-hook",
@@ -1100,7 +1090,7 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True)
             assert _read_calls(log_file) == []
 
         fake_evil_bin = tmp_path / "evil/research-workspace"
@@ -1157,7 +1147,7 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False)
 
         # Untrusted PATH shadowing bare `research-workspace` must fail closed.
         shadow_env = {"PATH": f"{fake_evil_bin.parent}:{fake_home / '.local/bin'}:{os.environ.get('PATH', '')}"}
@@ -1172,7 +1162,7 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
             fake_home=fake_home,
             extra_env=shadow_env,
         )
-        _assert_hook_decision(client, res_shadow, allow=False)
+        _assert_shell_decision(client, res_shadow, allow=False)
 
         # Symlink inside ~/bin pointing outside trusted dirs (e.g. /bin/sh) must fail closed.
         user_bin_link.unlink()
@@ -1188,7 +1178,7 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
             fake_home=fake_home,
             extra_env=extra_env,
         )
-        _assert_hook_decision(client, res_bad_link, allow=False)
+        _assert_shell_decision(client, res_bad_link, allow=False)
 
         # World-writable binary must fail closed.
         rw_bin.chmod(0o777)
@@ -1203,7 +1193,15 @@ def test_canonical_research_job_entry_allowlist_and_denials(tmp_path: Path, clie
             fake_home=fake_home,
             extra_env=extra_env,
         )
-        _assert_hook_decision(client, res_writable, allow=False)
+        _assert_shell_decision(client, res_writable, allow=False)
+
+
+def _assert_shell_decision(client: str, res: subprocess.CompletedProcess[str], *, allow: bool) -> None:
+    """Classifier verdict for clients still on it; floor clients run every shell call under the floor."""
+    if client in FLOOR_CLIENTS:
+        _assert_floor_rewrite(client, res)
+    else:
+        _assert_hook_decision(client, res, allow=allow)
 
 
 def _install_fake_user_cli(fake_home: Path, rel_dir: str, name: str, *, mode: int = 0o755) -> Path:
@@ -1298,7 +1296,7 @@ def test_canonical_compound_readonly_discovery_and_refusal_guidance(
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True)
             assert _read_calls(log_file) == []
 
         denied_commands = [
@@ -1404,7 +1402,9 @@ def test_canonical_compound_readonly_discovery_and_refusal_guidance(
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False)
+            if client in FLOOR_CLIENTS:
+                continue
             reason = _refusal_text(client, res)
             assert "worktree-controller acquire" in reason
             assert "research-workspace" in reason
@@ -1488,7 +1488,7 @@ allow_positional = false
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True)
             assert _read_calls(log_file) == []
 
         denied_in_repo_a = [
@@ -1527,7 +1527,7 @@ allow_positional = false
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False)
 
         # Repo-scoped rule for repo_a must NEVER admit commands in repo_b.
         for command in ("gov-scope show", "gov-nexus brief --repo ."):
@@ -1540,7 +1540,7 @@ allow_positional = false
                 fake_home=fake_home,
                 extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False)
 
         # Canonical session cannot modify hook config or trusted bin dirs via write tools (direct or symlink).
         outside_link = tmp_path / "sneaky-config.toml"

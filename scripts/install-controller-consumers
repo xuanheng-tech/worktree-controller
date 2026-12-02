@@ -6,6 +6,12 @@ Controller's published capabilities against ``CONTROLLER_REQUIREMENTS`` declared
 in ``scripts/controller-consumer``, preflights every destination before writing
 (refusing symlinks or unrelated user files), and atomically writes the consumer
 shims with mode 0755.
+
+The consumers run agent shell calls under ``writer-session floor-exec``, which
+needs the host's ``~/.config/worktree-controller/floor.toml`` naming the
+directories whose direct children are governed canonical checkouts. The
+installer writes it once from ``--floor-search-root``; an existing file is
+host-owned and never rewritten.
 """
 
 from __future__ import annotations
@@ -18,7 +24,8 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 SOURCE_PATH = Path(__file__).resolve().with_name("controller-consumer")
@@ -36,6 +43,7 @@ CONSUMER_TARGETS = (
     "bin/codex-worktree-hook",
     "bin/agy-worktree-hook",
 )
+FLOOR_CONFIG = ".config/worktree-controller/floor.toml"
 
 
 class ConsumerInstallError(RuntimeError):
@@ -118,7 +126,7 @@ def _preflight_targets(targets: list[Path]) -> None:
             )
 
 
-def _atomic_install(target: Path, content: bytes) -> None:
+def _atomic_install(target: Path, content: bytes, *, mode: int = 0o755) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=target.parent,
@@ -129,10 +137,39 @@ def _atomic_install(target: Path, content: bytes) -> None:
         temporary = Path(handle.name)
         handle.write(content)
     try:
-        os.chmod(temporary, 0o755)
+        os.chmod(temporary, mode)
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def floor_config_state(home: Path) -> str:
+    """``current``, ``missing`` or ``invalid``, using floor-exec's acceptance rule."""
+    path = home / FLOOR_CONFIG
+    if path.is_symlink():
+        return "invalid"
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return "invalid"
+    roots = data.get("search_roots")
+    if (
+        data.get("schema_version") == 1
+        and isinstance(roots, list)
+        and roots
+        and all(isinstance(r, str) and Path(os.path.expanduser(r)).is_absolute() for r in roots)
+    ):
+        return "current"
+    return "invalid"
+
+
+def _floor_config_bytes(search_roots: Sequence[Path]) -> bytes:
+    if not search_roots or not all(root.is_absolute() for root in search_roots):
+        raise ConsumerInstallError("--floor-search-root takes absolute directories")
+    listed = ", ".join(json.dumps(str(root)) for root in search_roots)
+    return f"schema_version = 1\nsearch_roots = [{listed}]\n".encode()
 
 
 def check_consumers(
@@ -174,10 +211,12 @@ def check_consumers(
                 state = "outdated"
                 all_current = False
         entries.append({"path": str(target), "state": state, "sha256": actual_sha})
+    floor_state = floor_config_state(home)
     return {
-        "ok": all_current and not missing_caps,
+        "ok": all_current and not missing_caps and floor_state == "current",
         "source": str(source),
         "expected_sha256": expected_sha,
+        "floor_config": {"path": str(home / FLOOR_CONFIG), "state": floor_state},
         "missing_capabilities": missing_caps,
         "targets": entries,
     }
@@ -189,6 +228,7 @@ def install_consumers(
     source: Path = SOURCE_PATH,
     controller: Path | None = None,
     dry_run: bool = False,
+    floor_search_roots: Sequence[Path] = (),
     capabilities_probe: Callable[[Path], Mapping[str, object]] = probe_controller_capabilities,
 ) -> dict[str, object]:
     """Install the consumer entry points after capability and ownership preflight."""
@@ -200,10 +240,23 @@ def install_consumers(
         raise ConsumerInstallError(
             "Installed Controller lacks required capabilities: " + ", ".join(missing_caps)
         )
+    floor_path = home / FLOOR_CONFIG
+    floor_state = floor_config_state(home)
+    if floor_state == "invalid":
+        raise ConsumerInstallError(f"Refusing to install over an invalid floor config: {floor_path}")
+    if floor_state == "missing" and not floor_search_roots:
+        raise ConsumerInstallError(
+            f"{floor_path} is missing: pass --floor-search-root <directory holding canonical checkouts>"
+        )
+    floor_bytes = _floor_config_bytes(floor_search_roots) if floor_state == "missing" else None
     targets = [home / relative for relative in CONSUMER_TARGETS]
     _preflight_targets(targets)
     written: list[str] = []
     unchanged: list[str] = []
+    if floor_bytes is not None:
+        if not dry_run:
+            _atomic_install(floor_path, floor_bytes, mode=0o600)
+        written.append(str(floor_path))
     for target in targets:
         if target.exists() and target.read_bytes() == content and os.access(target, os.X_OK):
             unchanged.append(str(target))
@@ -227,6 +280,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--controller", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--floor-search-root",
+        type=Path,
+        action="append",
+        default=[],
+        help="directory whose direct children are governed canonical checkouts; "
+        "only used to create a missing floor config",
+    )
     args = parser.parse_args(argv)
     try:
         if args.check:
@@ -240,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
             source=args.source,
             controller=args.controller,
             dry_run=args.dry_run,
+            floor_search_roots=args.floor_search_root,
         )
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
         return 0

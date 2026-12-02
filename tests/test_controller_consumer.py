@@ -98,7 +98,7 @@ def test_direct_write_check_carries_the_tool_target(consumer, monkeypatch):
     assert calls[0][8:] == ["--access", "write", "--target", "/fixture/new.txt"]
 
 
-def test_direct_cd_only_bash_call_checks_destination_read_access(consumer, monkeypatch):
+def test_direct_cd_only_bash_call_runs_under_the_floor(consumer, monkeypatch, capsys):
     monkeypatch.delenv("CONTROLLER_WRITER_CONTEXT", raising=False)
     monkeypatch.delenv("CONTROLLER_WRITER_MODE", raising=False)
     monkeypatch.setattr(
@@ -122,17 +122,12 @@ def test_direct_cd_only_bash_call_checks_destination_read_access(consumer, monke
         lambda a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "", ""),
     )
     assert consumer["hook"]("PreToolUse") == 0
-    assert calls[0][1:] == [
-        "writer-session",
-        "check",
-        "claude",
-        "/tmp",
-        "ancestor:claude",
-        "--session-id",
-        "native-session",
-        "--access",
-        "read",
-    ]
+    # Leaving a locked checkout needs no Controller round trip: reads are never fenced.
+    assert calls == []
+    updated = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["updatedInput"]
+    assert "writer-session floor-exec" in updated["command"]
+    assert "--report-cwd" in updated["command"]
+    assert "-- 'cd /tmp';" in updated["command"]
 
 
 @pytest.mark.parametrize(
@@ -159,6 +154,7 @@ def test_consumer_declares_the_controller_capability_it_relies_on(consumer):
         "checkout_owner_action_version": 1,
         "hosted_session_closeout_check_version": 1,
         "session_closeout_expectations_version": 1,
+        "floor_exec_version": 1,
     }
 
 
@@ -651,25 +647,36 @@ def test_installer_installs_upgrades_legacy_marker_and_checks_cleanly(
     )
 
     expected_count = len(installer["CONSUMER_TARGETS"])
+    floor_config = tmp_path / installer["FLOOR_CONFIG"]
+    roots = (tmp_path / "projects",)
     dry = installer["install_consumers"](
         home=tmp_path,
         source=source,
         dry_run=True,
+        floor_search_roots=roots,
         capabilities_probe=lambda _: caps,
     )
-    assert len(dry["written"]) == expected_count
+    assert len(dry["written"]) == expected_count + 1
     assert "legacy" in legacy_target.read_text(encoding="utf-8")
+    assert not floor_config.exists()
 
     installed = installer["install_consumers"](
         home=tmp_path,
         source=source,
+        floor_search_roots=roots,
         capabilities_probe=lambda _: caps,
     )
-    assert len(installed["written"]) == expected_count
+    assert len(installed["written"]) == expected_count + 1
     for relative in installer["CONSUMER_TARGETS"]:
         path = tmp_path / relative
         assert path.read_bytes() == source.read_bytes()
         assert os.access(path, os.X_OK)
+    assert floor_config.stat().st_mode & 0o777 == 0o600
+    assert installer["floor_config_state"](tmp_path) == "current"
+    # The file the installer writes is exactly what floor-exec accepts.
+    from worktree_controller.floor_exec import search_roots
+
+    assert search_roots(floor_config) == tuple(root.resolve() for root in roots)
 
     report = installer["check_consumers"](
         home=tmp_path,
@@ -678,12 +685,17 @@ def test_installer_installs_upgrades_legacy_marker_and_checks_cleanly(
     )
     assert report["ok"] is True
     assert all(row["state"] == "current" for row in report["targets"])
+    assert report["floor_config"]["state"] == "current"
 
+    # An existing floor config is host-owned: later installs neither need nor rewrite it.
+    floor_config.write_text(f'schema_version = 1\nsearch_roots = ["{tmp_path}"]\n', encoding="utf-8")
     repeat = installer["install_consumers"](
         home=tmp_path,
         source=source,
+        floor_search_roots=roots,
         capabilities_probe=lambda _: caps,
     )
+    assert str(tmp_path) in floor_config.read_text(encoding="utf-8")
     assert repeat["written"] == []
     assert len(repeat["unchanged"]) == expected_count
 
@@ -694,6 +706,31 @@ def test_installer_refuses_symlinks_unowned_files_and_missing_capabilities(
     source = ROOT / "scripts/controller-consumer"
     caps = _all_capabilities(consumer)
     error_cls = installer["ConsumerInstallError"]
+
+    # A missing floor config needs explicit search roots; an invalid one is never overwritten.
+    with pytest.raises(error_cls, match="floor-search-root"):
+        installer["install_consumers"](home=tmp_path, source=source, capabilities_probe=lambda _: caps)
+    with pytest.raises(error_cls, match="absolute"):
+        installer["install_consumers"](
+            home=tmp_path,
+            source=source,
+            floor_search_roots=(Path("relative"),),
+            capabilities_probe=lambda _: caps,
+        )
+    assert not (tmp_path / "bin").exists()
+    floor_config = tmp_path / installer["FLOOR_CONFIG"]
+    floor_config.parent.mkdir(parents=True)
+    floor_config.write_text("schema_version = 2\n", encoding="utf-8")
+    with pytest.raises(error_cls, match="invalid floor config"):
+        installer["install_consumers"](
+            home=tmp_path,
+            source=source,
+            floor_search_roots=(tmp_path,),
+            capabilities_probe=lambda _: caps,
+        )
+    assert floor_config.read_text(encoding="utf-8") == "schema_version = 2\n"
+    assert not (tmp_path / "bin").exists()
+    floor_config.write_text(f'schema_version = 1\nsearch_roots = ["{tmp_path}"]\n', encoding="utf-8")
 
     # Missing capability fails closed before touching any destination.
     weak_caps = {**caps, "host_handoff_continuation_version": 1}

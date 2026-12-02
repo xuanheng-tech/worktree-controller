@@ -36,6 +36,7 @@ CONTROLLER_REQUIREMENTS = {
     "checkout_owner_action_version": 1,
     "hosted_session_closeout_check_version": 1,
     "session_closeout_expectations_version": 1,
+    "floor_exec_version": 1,
 }
 
 # Claude tool payloads name their write target here. The adapter only describes the
@@ -2162,6 +2163,92 @@ def _effective_shell_cwd(details, path, client_id="claude"):
     return path
 
 
+# Clients whose shell calls run under `writer-session floor-exec` via updatedInput.
+_FLOOR_CLIENTS = frozenset({"claude", "codex"})
+# Governance CLIs that enforce their own Controller authority and must reach
+# Controller metadata, so a single plain invocation runs outside the floor.
+_FLOOR_EXEMPT_EXECUTABLES = frozenset({
+    "worktree-controller",
+    "worktree-session",
+    "worktree-session-end",
+    "codex-worktree",
+    "codex-worktree-session-end",
+    "codex-worktree-writer-lease",
+    "git-finalize",
+    "snapshot-runner",
+})
+
+
+def _is_simple_command(command):
+    """True for one plain command: no operators, redirections, expansions or newlines."""
+    quote = None
+    for character in command:
+        if quote == "'":
+            if character == "'":
+                quote = None
+            continue
+        if character in "$`\\" or character == "\n":
+            return False
+        if quote == '"':
+            if character == '"':
+                quote = None
+            continue
+        if character in "'\"":
+            quote = character
+        elif character in ";&|<>(){}*?[]#~":
+            return False
+    return quote is None
+
+
+def _is_trusted_governance_call(command):
+    if not _is_simple_command(command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    name = Path(words[0]).name
+    return name in _FLOOR_EXEMPT_EXECUTABLES and _is_trusted_user_exe(words[0], name)
+
+
+def _floor_command(client_id, command, session):
+    launcher = shlex.quote(str(Path.home() / ".local/bin/worktree-controller"))
+    base = (
+        f"{launcher} writer-session floor-exec --client-id {shlex.quote(client_id)} "
+        f"--session-id {shlex.quote(session)}"
+    )
+    if client_id != "claude":
+        return f"{base} -- {shlex.quote(command)}"
+    # Claude's own shell tracks the working directory after each call; carry a
+    # `cd` made inside the namespace back to it.
+    return (
+        "__wc_cwd=$(mktemp -t wc-floor-cwd.XXXXXX) && "
+        f'{{ {base} --report-cwd "$__wc_cwd" -- {shlex.quote(command)}; __wc_rc=$?; '
+        'if [ -s "$__wc_cwd" ]; then cd -- "$(cat -- "$__wc_cwd")" 2>/dev/null; fi; '
+        'rm -f -- "$__wc_cwd"; (exit "$__wc_rc"); }'
+    )
+
+
+def _finish_floor_rewrite(client_id, details, command, session):
+    updated = dict(details)
+    updated["command"] = _floor_command(client_id, command, session)
+    if "cmd" in updated:
+        updated["cmd"] = updated["command"]
+    print(
+        json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "permissionDecisionReason": "runs under the Controller write floor",
+                "updatedInput": updated,
+            }
+        })
+    )
+    return 0
+
+
 def _finish_pretool_allow(client_id):
     if client_id == "agy":
         print(json.dumps({"decision": "allow"}))
@@ -2420,6 +2507,11 @@ def hook(event, client_id="claude"):
             details = _tool_input(payload, client_id)
             command = _extract_shell_command(tool, details, client_id)
             shell_cwd = _effective_shell_cwd(details, path, client_id)
+            if not hosted and client_id in _FLOOR_CLIENTS and isinstance(command, str):
+                # The kernel floor, not this adapter, decides what the command may write.
+                if _is_trusted_governance_call(command):
+                    return _finish_pretool_allow(client_id)
+                return _finish_floor_rewrite(client_id, details, command, session)
             if not hosted:
                 destination = change_directory_target(payload, path, client_id)
                 if destination is not None:

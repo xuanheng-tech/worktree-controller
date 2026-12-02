@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.37.0
+
+- **Kernel write floor for agent shell calls (`writer-session floor-exec`)**: the Claude and
+  Codex hooks no longer infer a shell command's side effects from its text. They rewrite every
+  shell call (`updatedInput`) to run under `writer-session floor-exec`, a bwrap mount namespace
+  where every governed canonical checkout, Git common directory and linked worktree is
+  read-only except the linked worktrees the calling session holds a writer lease for (with
+  their admin directory and branch refs). Reads always work; an unentitled write fails in the
+  kernel with `EROFS`. Object stores, remote-tracking refs and `FETCH_HEAD` stay writable, so
+  fetch and push work from any checkout. From a protected canonical cwd the trusted host tool
+  directories are read-only and the rclone configuration is hidden, as before.
+  - Removes the classifier failure modes behind false refusals and crash-to-deny
+    (for example `[Errno 36] File name too long` on long non-ASCII arguments).
+  - Plain, unquoted-metacharacter-free calls of a verified host-installed governance CLI
+    (`worktree-controller`, `worktree-session`, `git-finalize`, `snapshot-runner`, …) run
+    as-is; those tools enforce their own authority.
+  - Claude's persistent shell keeps its working directory across a rewritten call
+    (`--report-cwd`); the exit status is preserved.
+  - Grok and Antigravity hooks keep the text classifier until their rewrite protocol is
+    verified.
+- `install-controller-consumers` requires `floor_exec_version>=1`, writes a missing
+  `~/.config/worktree-controller/floor.toml` from `--floor-search-root` (mode 0600, never
+  rewritten once present) and reports its state under `--check`.
+- Adds capability `floor_exec_version` `1`; CLI contract (`62`) and storage layout (`5`) are unchanged.
+
 ## 1.36.10
 
 - Bind divergent integration commits to the configured repository or operator identity and record its source.

@@ -6,6 +6,7 @@ import json
 import multiprocessing
 import os
 import re
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -14,8 +15,11 @@ import pytest
 
 from tests.test_controlled import acquire_one, adopt_canonical, handoff_one
 from tests.test_host_hook_security import (
+    FLOOR_CLIENTS,
     ROOT,
+    _assert_floor_rewrite,
     _assert_hook_decision,
+    _assert_shell_decision,
     _build_shell_hook_payload,
     _install_fake_research_workspace,
     _install_fake_user_cli,
@@ -157,7 +161,13 @@ def test_f2_hook_blocks_ungoverned_forged_and_cross_checkout_worktree_session(
         for command in denied_commands:
             entry, payload = _build_shell_hook_payload(client, repository.repo, command)
             res = _invoke_hook(tmp_path, entry_name=entry, event="PreToolUse", payload=payload, fake_home=fake_home)
-            _assert_hook_decision(client, res, allow=False)
+            if client in FLOOR_CLIENTS:
+                # Floor clients hand a plain trusted worktree-session call to worktree-session,
+                # whose own refusals are proved with zero side effects in the test below; any
+                # other form runs under the kernel floor.
+                _assert_floor_or_trusted_governance(client, command, res)
+            else:
+                _assert_hook_decision(client, res, allow=False)
 
         # Untrusted PATH shadowing bare `worktree-session` must fail closed.
         evil_dir = tmp_path / "evil-ws"
@@ -178,7 +188,11 @@ def test_f2_hook_blocks_ungoverned_forged_and_cross_checkout_worktree_session(
             fake_home=fake_home,
             extra_env={"PATH": f"{evil_dir}:{fake_home / '.local/bin'}:{os.environ.get('PATH', '')}"},
         )
-        _assert_hook_decision(client, res_shadow, allow=False)
+        if client in FLOOR_CLIENTS:
+            # An untrusted binary on PATH is never exempt from the floor.
+            _assert_floor_rewrite(client, res_shadow)
+        else:
+            _assert_hook_decision(client, res_shadow, allow=False)
 
         # Positive: verified Controller-managed ACTIVE linked worktree + safe inner command & --help.
         allowed_commands = [
@@ -190,6 +204,17 @@ def test_f2_hook_blocks_ungoverned_forged_and_cross_checkout_worktree_session(
             entry, payload = _build_shell_hook_payload(client, repository.repo, command)
             res = _invoke_hook(tmp_path, entry_name=entry, event="PreToolUse", payload=payload, fake_home=fake_home)
             _assert_hook_decision(client, res, allow=True)
+
+
+def _assert_floor_or_trusted_governance(
+    client: str, command: str, res: subprocess.CompletedProcess[str]
+) -> None:
+    consumer = runpy.run_path(str(ROOT / "scripts/controller-consumer"))
+    if command.startswith("worktree-session ") and consumer["_is_simple_command"](command):
+        assert res.returncode == 0, res.stderr
+        assert "hookSpecificOutput" not in res.stdout
+    else:
+        _assert_floor_rewrite(client, res)
 
 
 def test_f2_worktree_session_blocks_canonical_host_execution_with_zero_side_effects(
@@ -340,7 +365,7 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
                 tmp_path, entry_name=entry, event="PreToolUse", payload=payload,
                 fake_home=fake_home, extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=True)
+            _assert_shell_decision(client, res, allow=True)
 
         denied_commands = [
             # Excluded host-admin verbs
@@ -397,7 +422,7 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
                 tmp_path, entry_name=entry, event="PreToolUse", payload=payload,
                 fake_home=fake_home, extra_env=extra_env,
             )
-            _assert_hook_decision(client, res, allow=False)
+            _assert_shell_decision(client, res, allow=False)
 
 
 @pytest.mark.parametrize("client", ["agy", "claude", "codex", "grok"])
@@ -449,6 +474,10 @@ def test_p03_every_refusal_guidance_command_is_reachable_in_denied_context(
         )
         _assert_hook_decision(client, res_host, allow=False)
         assert_suggested_commands_reachable(repository.repo, _refusal_text(client, res_host))
+
+        if client in FLOOR_CLIENTS:
+            # Floor clients never refuse a shell call, so there is no shell refusal to replay.
+            return
 
         # 3. Canonical shell refusal (direct rclone & F2 non-governed worktree-session)
         for bad_shell in (

@@ -644,6 +644,13 @@ def admission(
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["floor-exec"]:
+        # Its own parser: the shell script is one opaque argument, never parsed here.
+        from .floor_exec import main as floor_exec_main
+
+        return floor_exec_main(argv[1:])
     parser = argparse.ArgumentParser(prog="worktree-controller writer-session")
     commands = parser.add_subparsers(dest="action", required=True)
     host_parser = commands.add_parser("host-check", help="read-only exact host entitlement check")

@@ -64,7 +64,9 @@ def test_long_token_in_leased_worktree_checks_that_worktree(tmp_path: Path) -> N
             tmp_path, entry_name=entry, event="PreToolUse", payload=payload, fake_home=fake_home
         )
         assert res.returncode == 0, res.stderr
-        assert json.loads(res.stdout) == {}
+        # The shell call is no longer classified: the kernel floor decides its writes.
+        updated = json.loads(res.stdout)["hookSpecificOutput"]["updatedInput"]
+        assert "writer-session floor-exec" in updated["cmd"]
 
 
 def test_codex_apply_patch_reads_command_field(tmp_path: Path) -> None:
