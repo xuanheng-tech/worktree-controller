@@ -120,64 +120,43 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_task_parser(commands, common)
 
-    status_parser = commands.add_parser(
-        "status", parents=[common], help="show Git and controller state"
-    )
-    status_parser.add_argument(
-        "--namespace-pid", type=int, help="compare mounts with an existing writer process"
-    )
+    status_parser = commands.add_parser("status", parents=[common], help="show Git and controller state")
+    status_parser.add_argument("--namespace-pid", type=int,
+                               help="compare mounts with an existing writer process")
     status_parser.add_argument(
         "--all",
         action="store_true",
         help="include full verbose worktree fields and historical released record summaries",
     )
     history_parser = commands.add_parser(
-        "lifecycle-history",
-        parents=[common],
+        "lifecycle-history", parents=[common],
         help="query live allocation and durable closed lifecycle evidence without mutation",
     )
     selector = history_parser.add_mutually_exclusive_group(required=True)
-    for name in (
-        "allocation-id",
-        "authority-key",
-        "task-key",
-        "integration-intent-id",
-        "release-receipt-id",
-    ):
+    for name in ("allocation-id", "authority-key", "task-key", "integration-intent-id", "release-receipt-id"):
         selector.add_argument(f"--{name}")
     history_parser.add_argument("--limit", type=int, default=100)
     history_parser.add_argument("--after", help="exclusive release receipt id cursor")
     inspect_parser = commands.add_parser(
-        "release-recovery-inspect",
-        parents=[common],
+        "release-recovery-inspect", parents=[common],
         help="read the exact original release request without recovery or authorization",
     )
     inspect_parser.add_argument("--transaction-id", required=True)
     guide_parser = commands.add_parser(
-        "recovery-guide",
-        parents=[common],
-        help="explain a blocked task and its next formal step without mutation",
+        "recovery-guide", parents=[common], help="explain a blocked task and its next formal step without mutation",
     )
     guide_selector = guide_parser.add_mutually_exclusive_group(required=True)
     guide_selector.add_argument("--path", type=Path)
     guide_selector.add_argument("--intent-id")
-    admission_parser = commands.add_parser(
-        "admission-queue",
-        parents=[common],
-        help="inspect or resume durable resource admission requests",
-    )
+    admission_parser = commands.add_parser("admission-queue", parents=[common],
+                                          help="inspect or resume durable resource admission requests")
     admission_parser.add_argument("--apply", action="store_true")
     admission_parser.add_argument("--all-repositories", action="store_true")
-    host_parser = commands.add_parser(
-        "host-execution",
-        parents=[common],
-        help="budget and track a process without a repository writer lease",
-    )
-    host_parser.add_argument(
-        "--action",
-        choices=("admit", "bind", "transfer", "clear", "cancel", "inspect"),
-        required=True,
-    )
+    host_parser = commands.add_parser("host-execution", parents=[common],
+                                     help="budget and track a process without a repository writer lease")
+    host_parser.add_argument("--action",
+                             choices=("admit", "bind", "transfer", "clear", "cancel", "inspect"),
+                             required=True)
     host_parser.add_argument("--path", type=Path)
     host_parser.add_argument("--request-id")
     host_parser.add_argument("--client-id", default="agent-workspace")
@@ -185,26 +164,16 @@ def build_parser() -> argparse.ArgumentParser:
     host_parser.add_argument("--run-id")
     host_parser.add_argument("--holder-pid", type=int)
     host_parser.add_argument("--memory-bytes", type=int, default=2 * 1024**3)
-    host_parser.add_argument(
-        "--recover-dead-holder",
-        action="store_true",
-        help="typed release of an ALLOCATED reservation whose own recorded holder "
-        "is provably dead; needs that holder digest and terminal evidence",
-    )
-    host_parser.add_argument(
-        "--expected-holder-sha256",
-        help="sha256 of the reservation's recorded holder, presented by the caller",
-    )
-    host_parser.add_argument(
-        "--terminal-evidence",
-        help="canonical JSON terminal-state record for the reservation's session/run",
-    )
+    host_parser.add_argument("--recover-dead-holder", action="store_true",
+                             help="typed release of an ALLOCATED reservation whose own recorded holder "
+                                  "is provably dead; needs that holder digest and terminal evidence")
+    host_parser.add_argument("--expected-holder-sha256",
+                             help="sha256 of the reservation's recorded holder, presented by the caller")
+    host_parser.add_argument("--terminal-evidence",
+                             help="canonical JSON terminal-state record for the reservation's session/run")
     for execution_action in ("admit", "cancel"):
-        execution_parser = commands.add_parser(
-            "execution-" + execution_action,
-            parents=[common],
-            help="reserve or cancel resources for a never-launched execution",
-        )
+        execution_parser = commands.add_parser("execution-" + execution_action, parents=[common],
+                                              help="reserve or cancel resources for a never-launched execution")
         execution_parser.add_argument("--path", type=Path, required=True)
         execution_parser.add_argument("--owner", required=True)
         execution_parser.add_argument("--client-id", required=True)
@@ -212,8 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
         execution_parser.add_argument("--run-id")
         execution_parser.add_argument("--memory-bytes", type=int, default=2 * 1024**3)
     admit_session_parser = commands.add_parser(
-        "session-admit",
-        parents=[common],
+        "session-admit", parents=[common],
         help="acquire a new feature allocation and admit its execution in one process",
     )
     admit_session_parser.add_argument("--task-key", required=True)
@@ -226,8 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
     admit_session_parser.add_argument("--session-id", required=True)
     admit_session_parser.add_argument("--run-id")
     bind_session_parser = commands.add_parser(
-        "session-bind",
-        parents=[common],
+        "session-bind", parents=[common],
         help="grant, check and register one live executor's write entitlement in one process",
     )
     bind_session_parser.add_argument("--path", type=Path, required=True)
@@ -238,16 +205,13 @@ def build_parser() -> argparse.ArgumentParser:
     bind_session_parser.add_argument("--holder-pid", type=int, required=True)
     bind_session_parser.add_argument("--session-id", required=True)
     bind_session_parser.add_argument("--run-id")
-    bind_session_parser.add_argument(
-        "--kind", choices=["agent", "command", "test"], default="agent"
-    )
+    bind_session_parser.add_argument("--kind", choices=["agent", "command", "test"], default="agent")
     commands.add_parser(
         "capabilities", parents=[common], help="read caller compatibility capabilities"
     )
 
     refresh_parser = commands.add_parser(
-        "canonical-refresh",
-        parents=[common],
+        "canonical-refresh", parents=[common],
         help="fast-forward an ACTIVE idle canonical checkout to published main",
     )
     refresh_parser.add_argument("--dry-run", action="store_true")
@@ -255,8 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     refresh_parser.add_argument("--expected-target")
 
     canonical_parser = commands.add_parser(
-        "canonical-transition",
-        parents=[common],
+        "canonical-transition", parents=[common],
         help="advance a frozen canonical checkout to exact published main",
     )
     canonical_parser.add_argument("--path", type=Path, required=True)
@@ -392,8 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
     claim_parser.add_argument("--resolve-conflicts", action="store_true")
 
     resolve_parser = commands.add_parser(
-        "integration-resolve",
-        parents=[common],
+        "integration-resolve", parents=[common],
         help="bind an owner-resolved two-parent merge to its pending conflict claim",
     )
     resolve_parser.add_argument("--path", type=Path, required=True)
@@ -475,8 +437,7 @@ def build_parser() -> argparse.ArgumentParser:
     no_change_parser.add_argument("--expected-record-version", type=int, required=True)
     no_change_parser.add_argument("--owner", required=True)
     delivered_parser = commands.add_parser(
-        "close-delivered",
-        parents=[common],
+        "close-delivered", parents=[common],
         help="close an owner-reviewed retained or legacy preserved checkout already published",
     )
     delivered_parser.add_argument("--path", type=Path, required=True)
@@ -486,8 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
     delivered_parser.add_argument("--dry-run", action="store_true")
     delivered_parser.add_argument("--plan-id")
     archive_parser = commands.add_parser(
-        "archive-retained",
-        parents=[common],
+        "archive-retained", parents=[common],
         help="preserve an unfinished clean retained checkout on its branch before release",
     )
     archive_parser.add_argument("--path", type=Path, required=True)
@@ -496,11 +456,8 @@ def build_parser() -> argparse.ArgumentParser:
     archive_parser.add_argument("--actor", required=True)
     archive_parser.add_argument("--dry-run", action="store_true")
     archive_parser.add_argument("--plan-id")
-    preserved_parser = commands.add_parser(
-        "close-preserved",
-        parents=[common],
-        help="close exactly preserved source work without declaring business completion",
-    )
+    preserved_parser = commands.add_parser("close-preserved", parents=[common],
+        help="close exactly preserved source work without declaring business completion")
     preserved_parser.add_argument("--path", type=Path, required=True)
     preserved_parser.add_argument("--expected-record-version", type=int, required=True)
     preserved_parser.add_argument("--owner", required=True)
@@ -532,8 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     abort_parser.add_argument("--owner", required=True)
     abort_parser.add_argument("--reason", required=True)
     retry_parser = commands.add_parser(
-        "integration-retry",
-        parents=[common],
+        "integration-retry", parents=[common],
         help="retry an aborted released candidate under its original frozen intent",
     )
     retry_parser.add_argument("--intent-id", required=True)
@@ -612,14 +568,9 @@ def build_parser() -> argparse.ArgumentParser:
     park_parser.add_argument("--path", type=Path, required=True)
     park_parser.add_argument("--expected-record-version", type=int, required=True)
     park_parser.add_argument("--owner", required=True)
-    park_parser.add_argument(
-        "--checkpoint-id", help="content-addressed checkpoint retained by the existing Task"
-    )
+    park_parser.add_argument("--checkpoint-id", help="content-addressed checkpoint retained by the existing Task")
     park_parser.add_argument("--checkpoint-head", help="exact HEAD saved in that checkpoint")
-    park_parser.add_argument(
-        "--waiting-on",
-        help="external dependency kept by the Task, not a reason to retain a directory",
-    )
+    park_parser.add_argument("--waiting-on", help="external dependency kept by the Task, not a reason to retain a directory")
     resume_parser = commands.add_parser(
         "resume", parents=[common], help="return a retained checkout to writer status"
     )
@@ -657,8 +608,7 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_parser.add_argument("--finalizer-commit")
     handoff_parser.add_argument("--scope", action="append", default=[])
     handoff_parser.add_argument(
-        "--scope-changed",
-        action="store_true",
+        "--scope-changed", action="store_true",
         help="record the exact paths the handoff commit changed as the task scope",
     )
     handoff_parser.add_argument("--mainline-commit")
@@ -696,11 +646,8 @@ def build_parser() -> argparse.ArgumentParser:
     externalize_parser.add_argument("--expected-recovery-record-version", type=int, required=True)
     externalize_parser.add_argument("--owner", required=True)
 
-    build_register = commands.add_parser(
-        "build-resource-register",
-        parents=[common],
-        help="register exact owner-attested frozen Node build outputs",
-    )
+    build_register = commands.add_parser("build-resource-register", parents=[common],
+                                        help="register exact owner-attested frozen Node build outputs")
     build_register.add_argument("--path", type=Path, required=True)
     build_register.add_argument("--owner", required=True)
     build_register.add_argument("--expected-record-version", type=int, required=True)
@@ -758,14 +705,7 @@ def build_parser() -> argparse.ArgumentParser:
     recovery_parser.add_argument(
         "--stage",
         required=True,
-        choices=[
-            "prepare",
-            "prepare-multiple",
-            "resume",
-            "reconcile-attempt",
-            "reconcile-typed",
-            "rollout-check",
-        ],
+        choices=["prepare", "prepare-multiple", "resume", "reconcile-attempt", "reconcile-typed", "rollout-check"],
     )
     recovery_parser.add_argument("--path", type=Path)
     recovery_parser.add_argument("--owner")
@@ -806,8 +746,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     publication_session_parser = commands.add_parser(
-        "publication-execution-session",
-        parents=[common],
+        "publication-execution-session", parents=[common],
         help="fence a consumer's exact publication through the public stdio protocol",
     )
     publication_session_parser.add_argument("--candidate-oid", required=True)
@@ -840,9 +779,8 @@ def build_parser() -> argparse.ArgumentParser:
     gc_plan_parser.add_argument("--path", type=Path)
     gc_plan_parser.add_argument("--owner-release")
     gc_plan_parser.add_argument("--intent-id")
-    gc_plan_parser.add_argument(
-        "--namespace-pid", type=int, help="compare mounts with an existing writer process"
-    )
+    gc_plan_parser.add_argument("--namespace-pid", type=int,
+                                help="compare mounts with an existing writer process")
 
     gc_apply_parser = commands.add_parser(
         "gc-apply", parents=[common], help="apply a reviewed plan through guarded release"
@@ -905,9 +843,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="grant one single-use execution authorization for one retirement operation",
     )
     retirement_authorize_parser.add_argument("--plan-id", required=True)
-    retirement_authorize_parser.add_argument(
-        "--operation", choices=("local", "remote"), required=True
-    )
+    retirement_authorize_parser.add_argument("--operation", choices=("local", "remote"), required=True)
     retirement_authorize_parser.add_argument("--request-id", required=True)
     retirement_authorize_parser.add_argument(
         "--holder",
@@ -1001,9 +937,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for recovery_command in ("recover-handoff", "recover-published"):
         recovery_parser = commands.add_parser(
-            recovery_command,
-            parents=[common],
-            help="recover a published frozen checkout with immutable evidence",
+            recovery_command, parents=[common], help="recover a published frozen checkout with immutable evidence"
         )
         recovery_parser.add_argument("--path", type=Path, required=True)
         recovery_parser.add_argument("--expected-record-version", type=int, required=True)
@@ -1037,8 +971,7 @@ def build_parser() -> argparse.ArgumentParser:
     receipts_parser.add_argument("--receipt-id", action="append", default=[])
     receipts_parser.add_argument("--dry-run", action="store_true")
     no_change_parser = reconcile_commands.add_parser(
-        "no-change-completion",
-        parents=[common],
+        "no-change-completion", parents=[common],
         help="bind exact legacy no-change completion to its successful cleanup evidence",
     )
     no_change_parser.add_argument("--path", type=Path, required=True)
@@ -1080,8 +1013,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     retention_parser.add_argument("--apply", action="store_true")
     registrations_parser = reconcile_commands.add_parser(
-        "binding-registrations",
-        parents=[common],
+        "binding-registrations", parents=[common],
         help="tie legacy linked bindings to their current Git registration (dry-run first)",
     )
     registrations_parser.add_argument("--dry-run", action="store_true")
@@ -1103,36 +1035,23 @@ def build_parser() -> argparse.ArgumentParser:
     cleanup_evidence_parser.add_argument("--older-than-days", type=float, default=0.0)
     cleanup_evidence_parser.add_argument("--max-bytes", type=int, default=None)
 
-    doctor_parser = commands.add_parser(
-        "doctor", parents=[common], help="diagnose controller drift"
-    )
-    doctor_parser.add_argument(
-        "--namespace-pid", type=int, help="compare mounts with an existing writer process"
-    )
+    doctor_parser = commands.add_parser("doctor", parents=[common], help="diagnose controller drift")
+    doctor_parser.add_argument("--namespace-pid", type=int,
+                               help="compare mounts with an existing writer process")
     conflict_parser = commands.add_parser(
         "conflict-check",
         parents=[common],
         help="check merge conflicts across branches or registered worktrees without mutating checkouts",
     )
-    conflict_parser.add_argument(
-        "--branch", action="append", default=[], help="branch or revision to compare"
-    )
-    conflict_parser.add_argument(
-        "--target",
-        action="append",
-        type=Path,
-        default=[],
-        help="registered worktree path to compare",
-    )
+    conflict_parser.add_argument("--branch", action="append", default=[], help="branch or revision to compare")
+    conflict_parser.add_argument("--target", action="append", type=Path, default=[], help="registered worktree path to compare")
     conflict_parser.add_argument("--base", help="optional explicit merge-base revision")
     hook_parser = commands.add_parser(
         "hook-adapter",
         help="normalize Claude, Codex, or Gemini hook JSON from stdin onto Controller verbs",
     )
     hook_parser.add_argument("--client", required=True, choices=("claude", "codex", "gemini"))
-    hook_parser.add_argument(
-        "--repo", type=Path, default=None, help="optional repository path override"
-    )
+    hook_parser.add_argument("--repo", type=Path, default=None, help="optional repository path override")
     hook_parser.add_argument("--json", action="store_true", help="emit the stable JSON contract")
     return parser
 
@@ -1150,17 +1069,14 @@ def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     # Queries and execution's first attempt need one snapshot. Recovery opts into reuse below.
     if arguments and arguments[0] in {
-        "status",
-        "doctor",
-        "lifecycle-history",
-        "release-recovery-inspect",
-        "recovery-guide",
-        "execution-admit",
-        "execution-cancel",
+        "status", "doctor", "lifecycle-history", "release-recovery-inspect", "recovery-guide",
+        "execution-admit", "execution-cancel"
     }:
         return _main(arguments)
     # Writer checks load each repository once; retain the CLI reader without its caches.
-    reuse = arguments[:2] not in (["writer-session", "check"], ["writer-session", "host-check"])
+    reuse = arguments[:2] not in (
+        ["writer-session", "check"], ["writer-session", "host-check"]
+    )
     with decode_cache(reuse=reuse):
         return _main(arguments)
 
@@ -1271,10 +1187,8 @@ def _main(argv: list[str] | None) -> int:
             from .publication_execution import run_session
 
             return run_session(
-                parsed.repo,
-                candidate_oid=parsed.candidate_oid,
-                lease_id=parsed.lease_id,
-                run_id=parsed.run_id,
+                parsed.repo, candidate_oid=parsed.candidate_oid,
+                lease_id=parsed.lease_id, run_id=parsed.run_id,
             )
         elif parsed.command == "status":
             payload = status(
@@ -1285,40 +1199,31 @@ def _main(argv: list[str] | None) -> int:
         elif parsed.command == "canonical-refresh":
             from .canonical_refresh import refresh_canonical
 
-            payload = refresh_canonical(
-                parsed.repo,
-                dry_run=parsed.dry_run,
+            payload = refresh_canonical(parsed.repo, dry_run=parsed.dry_run,
                 reconcile_published_paths=tuple(parsed.reconcile_published_path),
-                expected_target=parsed.expected_target,
-            )
+                expected_target=parsed.expected_target)
         elif parsed.command == "canonical-transition":
             from .canonical_transition import transition_canonical
 
             payload = transition_canonical(
-                parsed.repo,
-                target=parsed.path,
+                parsed.repo, target=parsed.path,
                 expected_record_version=parsed.expected_record_version,
-                owner=parsed.owner,
-                expected_branch=parsed.expected_branch,
+                owner=parsed.owner, expected_branch=parsed.expected_branch,
                 expected_head=parsed.expected_head,
                 expected_main_head=parsed.expected_main_head,
                 expected_remote_head=parsed.expected_remote_head,
-                new_owner=parsed.new_owner,
-                new_task_key=parsed.new_task_key,
+                new_owner=parsed.new_owner, new_task_key=parsed.new_task_key,
                 new_authority_key=parsed.new_authority_key,
             )
         elif parsed.command == "lifecycle-history":
             from .lifecycle_history import lifecycle_history
 
             payload = lifecycle_history(
-                parsed.repo,
-                allocation_id=parsed.allocation_id,
-                authority_key=parsed.authority_key,
-                task_key=parsed.task_key,
+                parsed.repo, allocation_id=parsed.allocation_id,
+                authority_key=parsed.authority_key, task_key=parsed.task_key,
                 integration_intent_id=parsed.integration_intent_id,
                 release_receipt_id=parsed.release_receipt_id,
-                limit=parsed.limit,
-                after=parsed.after,
+                limit=parsed.limit, after=parsed.after,
             )
         elif parsed.command == "task":
             from .task_workflow import dispatch as dispatch_task
@@ -1331,15 +1236,12 @@ def _main(argv: list[str] | None) -> int:
         elif parsed.command == "release-recovery-inspect":
             from . import cleanup_recovery
 
-            payload = cleanup_recovery.inspect_release(
-                parsed.repo, transaction_id=parsed.transaction_id
-            )
+            payload = cleanup_recovery.inspect_release(parsed.repo, transaction_id=parsed.transaction_id)
         elif parsed.command == "admission-queue":
             from .resource_admission import reconcile as reconcile_admission
 
-            payload = reconcile_admission(
-                repository_path=None if parsed.all_repositories else parsed.repo, apply=parsed.apply
-            )
+            payload = reconcile_admission(repository_path=None if parsed.all_repositories else parsed.repo,
+                                          apply=parsed.apply)
         elif parsed.command == "host-execution":
             from .resource_admission import host_execution
 
@@ -1348,37 +1250,22 @@ def _main(argv: list[str] | None) -> int:
                 try:
                     evidence = json.loads(parsed.terminal_evidence)
                 except ValueError:
-                    raise ControllerError(
-                        "INVALID_REQUEST", "terminal evidence must be canonical JSON"
-                    ) from None
-            payload = host_execution(
-                parsed.action,
-                target=parsed.path,
-                request_id=parsed.request_id,
-                client_id=parsed.client_id,
-                session_id=parsed.session_id,
-                run_id=parsed.run_id,
-                holder_pid=parsed.holder_pid,
-                memory_bytes=parsed.memory_bytes,
+                    raise ControllerError("INVALID_REQUEST", "terminal evidence must be canonical JSON") from None
+            payload = host_execution(parsed.action, target=parsed.path, request_id=parsed.request_id,
+                client_id=parsed.client_id, session_id=parsed.session_id, run_id=parsed.run_id,
+                holder_pid=parsed.holder_pid, memory_bytes=parsed.memory_bytes,
                 recover_dead_holder=parsed.recover_dead_holder,
                 expected_holder_sha256=parsed.expected_holder_sha256,
-                terminal_evidence=evidence,
-            )
+                terminal_evidence=evidence)
         elif parsed.command == "session-admit":
             from .convergence import admission_convergence
             from .session_admission import admit_session
 
             payload = admit_session(
-                parsed.repo,
-                task_key=parsed.task_key,
-                authority_key=parsed.authority_key,
-                module=parsed.module,
-                owner=parsed.owner,
-                branch=parsed.branch,
-                base_ref=parsed.base_ref,
-                client_id=parsed.client_id,
-                session_id=parsed.session_id,
-                run_id=parsed.run_id,
+                parsed.repo, task_key=parsed.task_key, authority_key=parsed.authority_key,
+                module=parsed.module, owner=parsed.owner, branch=parsed.branch,
+                base_ref=parsed.base_ref, client_id=parsed.client_id,
+                session_id=parsed.session_id, run_id=parsed.run_id,
             )
             if payload["decision"].get("code") in {"SESSION_ADMITTED", "RESOURCE_WAIT"}:
                 # Started after admission, so the pass never holds the lock this
@@ -1390,31 +1277,18 @@ def _main(argv: list[str] | None) -> int:
             from .session_admission import bind_session
 
             payload = bind_session(
-                parsed.repo,
-                target=parsed.path,
-                task_key=parsed.task_key,
-                authority_key=parsed.authority_key,
-                owner=parsed.owner,
-                client_id=parsed.client_id,
-                holder_pid=parsed.holder_pid,
-                session_id=parsed.session_id,
-                run_id=parsed.run_id,
-                kind=parsed.kind,
+                parsed.repo, target=parsed.path, task_key=parsed.task_key,
+                authority_key=parsed.authority_key, owner=parsed.owner,
+                client_id=parsed.client_id, holder_pid=parsed.holder_pid,
+                session_id=parsed.session_id, run_id=parsed.run_id, kind=parsed.kind,
             )
         elif parsed.command in {"execution-admit", "execution-cancel"}:
             from .resource_admission import admit_execution
 
-            payload = admit_execution(
-                parsed.repo,
-                target=parsed.path,
-                owner=parsed.owner,
-                client_id=parsed.client_id,
-                session_id=parsed.session_id,
-                run_id=parsed.run_id,
-                memory_bytes=parsed.memory_bytes,
-                cancel=parsed.command == "execution-cancel",
-                _cache_recovery=True,
-            )
+            payload = admit_execution(parsed.repo, target=parsed.path, owner=parsed.owner,
+                                      client_id=parsed.client_id, session_id=parsed.session_id,
+                                      run_id=parsed.run_id, memory_bytes=parsed.memory_bytes,
+                                      cancel=parsed.command == "execution-cancel", _cache_recovery=True)
         elif parsed.command == "plan":
             payload = plan(
                 parsed.repo,
@@ -1510,12 +1384,9 @@ def _main(argv: list[str] | None) -> int:
             )
         elif parsed.command == "integration-resolve":
             payload = resolve_integration(
-                parsed.repo,
-                target=parsed.path,
-                expected_record_version=parsed.expected_record_version,
-                owner=parsed.owner,
-                expected_head=parsed.expected_head,
-                finalizer_record_id=parsed.finalizer_record_id,
+                parsed.repo, target=parsed.path,
+                expected_record_version=parsed.expected_record_version, owner=parsed.owner,
+                expected_head=parsed.expected_head, finalizer_record_id=parsed.finalizer_record_id,
             )
         elif parsed.command == "integration-refresh":
             payload = refresh_integration(
@@ -1564,23 +1435,17 @@ def _main(argv: list[str] | None) -> int:
             )
         elif parsed.command == "close-delivered":
             payload = close_delivered(
-                parsed.repo,
-                target=parsed.path,
+                parsed.repo, target=parsed.path,
                 expected_record_version=parsed.expected_record_version,
-                owner_release=parsed.owner_release,
-                actor=parsed.actor,
-                dry_run=parsed.dry_run,
-                plan_id=parsed.plan_id,
+                owner_release=parsed.owner_release, actor=parsed.actor,
+                dry_run=parsed.dry_run, plan_id=parsed.plan_id,
             )
         elif parsed.command == "archive-retained":
             payload = archive_retained(
-                parsed.repo,
-                target=parsed.path,
+                parsed.repo, target=parsed.path,
                 expected_record_version=parsed.expected_record_version,
-                owner_release=parsed.owner_release,
-                actor=parsed.actor,
-                dry_run=parsed.dry_run,
-                plan_id=parsed.plan_id,
+                owner_release=parsed.owner_release, actor=parsed.actor,
+                dry_run=parsed.dry_run, plan_id=parsed.plan_id,
             )
         elif parsed.command in {"complete-no-change", "close-preserved"}:
             close = close_preserved if parsed.command == "close-preserved" else complete_no_change
@@ -1616,13 +1481,9 @@ def _main(argv: list[str] | None) -> int:
             )
         elif parsed.command == "integration-retry":
             payload = retry_integration(
-                parsed.repo,
-                intent_id=parsed.intent_id,
-                owner=parsed.owner,
-                reason=parsed.reason,
-                prerequisite_intent_id=parsed.prerequisite_intent,
-                dry_run=parsed.dry_run,
-                expected_plan_id=parsed.expected_plan_id,
+                parsed.repo, intent_id=parsed.intent_id, owner=parsed.owner,
+                reason=parsed.reason, prerequisite_intent_id=parsed.prerequisite_intent,
+                dry_run=parsed.dry_run, expected_plan_id=parsed.expected_plan_id,
             )
         elif parsed.command == "reconcile-session":
             payload = reconcile_session(
@@ -1700,9 +1561,7 @@ def _main(argv: list[str] | None) -> int:
                 try:
                     parsed_item = json.loads(item)
                 except ValueError as exc:
-                    raise ControllerError(
-                        "INVALID_REQUEST", f"invalid JSON in --request: {exc}"
-                    ) from exc
+                    raise ControllerError("INVALID_REQUEST", f"invalid JSON in --request: {exc}") from exc
                 if not isinstance(parsed_item, dict):
                     raise ControllerError("INVALID_REQUEST", "--request item must be a JSON object")
                 requests.append(parsed_item)
@@ -1788,19 +1647,12 @@ def _main(argv: list[str] | None) -> int:
         elif parsed.command == "build-resource-register":
             from .build_resources import register
 
-            payload = register(
-                parsed.repo,
-                target=parsed.path,
-                owner=parsed.owner,
-                expected_record_version=parsed.expected_record_version,
-                expected_head=parsed.expected_head,
-                project=parsed.project,
-                recipe=parsed.recipe,
-                paths=tuple(parsed.resource_path),
-                attest_rebuildable=parsed.attest_rebuildable,
-                dry_run=parsed.dry_run,
-                expected_plan_id=parsed.expected_plan_id,
-            )
+            payload = register(parsed.repo, target=parsed.path, owner=parsed.owner,
+                               expected_record_version=parsed.expected_record_version,
+                               expected_head=parsed.expected_head, project=parsed.project,
+                               recipe=parsed.recipe, paths=tuple(parsed.resource_path),
+                               attest_rebuildable=parsed.attest_rebuildable,
+                               dry_run=parsed.dry_run, expected_plan_id=parsed.expected_plan_id)
         elif parsed.command == "resource-register":
             payload = register_disposable(
                 parsed.repo,
@@ -1859,46 +1711,30 @@ def _main(argv: list[str] | None) -> int:
                 )
             elif parsed.stage == "reconcile-typed":
                 if not parsed.transaction_id or not parsed.transaction_sha256:
-                    raise ControllerError(
-                        "INVALID_RECOVERY", "exact typed transaction and digest required"
-                    )
+                    raise ControllerError("INVALID_RECOVERY", "exact typed transaction and digest required")
                 from .cleanup_attempts import reconcile_typed
 
-                payload = reconcile_typed(
-                    parsed.repo,
-                    parsed.transaction_id,
-                    parsed.transaction_sha256,
-                    dry_run=parsed.dry_run,
-                    expected_plan_id=parsed.expected_plan_id,
-                )
+                payload = reconcile_typed(parsed.repo, parsed.transaction_id, parsed.transaction_sha256,
+                    dry_run=parsed.dry_run, expected_plan_id=parsed.expected_plan_id)
             elif parsed.stage == "prepare-multiple":
-                if not all(
-                    [
-                        parsed.path,
-                        parsed.owner,
-                        parsed.expected_record_version,
-                        parsed.transaction_id,
-                        parsed.transaction_sha256,
-                        parsed.cleanup_receipt_sha256,
-                    ]
-                ):
+                if not all([
+                    parsed.path, parsed.owner, parsed.expected_record_version,
+                    parsed.transaction_id, parsed.transaction_sha256,
+                    parsed.cleanup_receipt_sha256,
+                ]):
                     raise ControllerError(
                         "INVALID_RECOVERY", "exact original multiple cleanup bindings required"
                     )
                 from . import multiple_cleanup_recovery
 
                 payload = multiple_cleanup_recovery.prepare(
-                    parsed.repo,
-                    target=parsed.path,
-                    owner=parsed.owner,
+                    parsed.repo, target=parsed.path, owner=parsed.owner,
                     version=parsed.expected_record_version,
                     recovery=multiple_cleanup_recovery.context(
-                        parsed.transaction_id,
-                        parsed.transaction_sha256,
+                        parsed.transaction_id, parsed.transaction_sha256,
                         parsed.cleanup_receipt_sha256,
                     ),
-                    dry_run=parsed.dry_run,
-                    expected_plan_id=parsed.expected_plan_id,
+                    dry_run=parsed.dry_run, expected_plan_id=parsed.expected_plan_id,
                 )
             elif parsed.stage == "prepare":
                 if not all(
@@ -2086,11 +1922,9 @@ def _main(argv: list[str] | None) -> int:
             payload = verify_namespace(parsed.repo)
         elif parsed.command in {"recover-handoff", "recover-published"}:
             payload = recover_frozen_checkout(
-                parsed.repo,
-                target=parsed.path,
+                parsed.repo, target=parsed.path,
                 expected_record_version=parsed.expected_record_version,
-                expected_head=parsed.expected_head,
-                owner=parsed.owner,
+                expected_head=parsed.expected_head, owner=parsed.owner,
                 branch=getattr(parsed, "branch", None),
             )
         elif parsed.command == "reopen":
@@ -2111,24 +1945,20 @@ def _main(argv: list[str] | None) -> int:
                 holder_pid=getattr(parsed, "holder_pid", None),
                 action=parsed.command.removeprefix("binding-"),
                 recover_archived_codex_session=getattr(
-                    parsed, "recover_archived_codex_session", False
-                ),
+                    parsed, "recover_archived_codex_session", False),
                 dry_run=getattr(parsed, "dry_run", False),
             )
         elif parsed.command == "reconcile" and parsed.reconcile_command == "no-change-completion":
             from .delivered_closeout import reconcile_no_change_completion
 
             payload = reconcile_no_change_completion(
-                parsed.repo,
-                target=parsed.path,
-                owner=parsed.owner,
+                parsed.repo, target=parsed.path, owner=parsed.owner,
                 expected_record_version=parsed.expected_record_version,
                 completion_id=parsed.completion_receipt_id,
                 completion_sha256=parsed.completion_receipt_sha256,
                 cleanup_ids=tuple(parsed.cleanup_receipt_id),
                 cleanup_sha256=tuple(parsed.cleanup_receipt_sha256),
-                dry_run=parsed.dry_run,
-                expected_plan_id=parsed.expected_plan_id,
+                dry_run=parsed.dry_run, expected_plan_id=parsed.expected_plan_id,
             )
         elif parsed.command == "reconcile" and parsed.reconcile_command == "receipts":
             payload = reconcile_publication_receipts(
@@ -2215,8 +2045,7 @@ def _main(argv: list[str] | None) -> int:
             if isinstance(exc, CanonicalProcessOccupancyError):
                 payload["decision"]["process_diagnostics"] = exc.diagnostics
         if (
-            parsed.command == "resource-recover"
-            and parsed.stage == "rollout-check"
+            parsed.command == "resource-recover" and parsed.stage == "rollout-check"
             and isinstance(exc, cleanup_recovery.RolloutTransactionError)
         ):
             payload["decision"]["transaction_diagnostics"] = [exc.transaction_diagnostic]
