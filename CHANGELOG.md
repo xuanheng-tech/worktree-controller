@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.41.3
+
+- Release the scheduling hold on paths of a refresh-conflicted candidate. Formal retries take
+  a new queue turn and preserve the original enqueue identity, source and failure evidence.
+- Show the effective terminal state in recovery guidance and distinguish queued work from a retry.
+
 ## 1.41.1
 
 - Keep conflict and abort evidence available to the new integration owner after adoption.

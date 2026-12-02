@@ -17,6 +17,7 @@ from worktree_controller.git_backend import changed_paths, inventory
 from worktree_controller.integration_retry import retry_integration
 from worktree_controller.lifecycle import abort_integration, claim_integration, release
 from worktree_controller.models import ControllerError
+from worktree_controller.recovery_guidance import recovery_guide
 from worktree_controller.semantics import integration_queue_order
 from worktree_controller.store import MetadataStore
 
@@ -79,6 +80,27 @@ def _dependency(repository, *, older_blocker=False):
         "decision"
     ]
     return parent["intent_id"], child["intent_id"]
+
+
+def test_formal_retry_joins_behind_overlapping_work_and_ahead_of_new_arrivals():
+    with GitRepository(linked=0, policy_text=POLICY_THREE_CANDIDATES_V5) as repository:
+        original, source, _ = _failed(repository)
+        prior_sequence = _intent(repository, original).queue_sequence
+        earlier = _enqueue(repository, task="earlier", source_allocation=source)["decision"]
+        plan = _retry(repository, original, dry_run=True)
+        applied = _retry(repository, original, expected_plan_id=plan["plan_id"])
+        assert applied["state"] == "WAITING_SCOPE"
+        guide = recovery_guide(repository.repo, intent_id=original)["decision"]
+        assert [step["action"] for step in guide["next_steps"]] == ["inspect_queue"]
+        assert "retry" not in guide["reason"].lower()
+        assert applied["queue_sequence"] == prior_sequence
+        assert applied["execution_order"][1] > earlier["queue_sequence"]
+        later = _enqueue(repository, task="later", source_allocation=source)["decision"]
+        assert later["queue_sequence"] > applied["execution_order"][1]
+        _, claimed = _claim(repository, task="earlier", intent_id=earlier["intent_id"])
+        assert claimed["decision"]["code"] == "INTEGRATION_CANDIDATE_CLAIMED"
+        _, waiting = _claim(repository, task="retried", intent_id=original)
+        assert waiting["decision"]["code"] == "INTEGRATION_WAITING_SCOPE"
 
 
 def test_retry_preserves_source_queue_failure_and_requires_fresh_validation():
@@ -243,6 +265,21 @@ def test_verified_prerequisite_precedes_later_scope_then_original_retry_passes()
         _publish(repository, target)
         assert _intent(repository, parent_id).state == "RELEASED"
         assert _intent(repository, parent_id).history[: len(before.history)] == before.history
+
+
+def test_failed_prerequisite_attempt_loses_its_inherited_turn_on_retry():
+    with GitRepository(linked=0, policy_text=POLICY_THREE_CANDIDATES_V5) as repository:
+        parent, child = _dependency(repository)
+        binding = _retry(repository, parent, prerequisite_intent_id=child, dry_run=True)
+        _retry(repository, parent, prerequisite_intent_id=child, expected_plan_id=binding["plan_id"])
+        candidate, claimed = _claim(repository, task="prerequisite", intent_id=child)
+        _abort(repository, candidate, claimed["decision"])
+        plan = _retry(repository, child, dry_run=True)
+        retried = _retry(repository, child, expected_plan_id=plan["plan_id"])
+        assert retried["state"] == "WAITING_SCOPE"
+        assert retried["execution_order"][1] == plan["plan"]["queue_turn"]
+        with pytest.raises(ControllerError, match="prerequisite"):
+            _retry(repository, parent, dry_run=True)
 
 
 def test_prerequisite_does_not_bypass_an_earlier_unrelated_scope():

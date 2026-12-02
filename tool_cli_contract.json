@@ -1142,7 +1142,7 @@
   "session_launcher_entrypoint": "worktree-session",
   "session_entrypoint": "worktree-session-end",
   "tool_name": "worktree-controller",
-  "tool_version": "1.41.1",
+  "tool_version": "1.41.3",
   "delivered_closeout_version": 1,
   "retained_archive_version": 1,
   "retention_convergence_version": 2,
@@ -1739,7 +1739,7 @@
     "contract": "integration-retry/v1",
     "admission": "exact owner, ATTENTION_REQUIRED, aborted candidate with complete release proof, no publication or active authority, unchanged frozen source/scope",
     "plan": "read-only dry-run plus expected-plan-id CAS binds failed intent, immutable failure evidence, source records, remote-tracking main and queue evidence",
-    "retry": "reuse original intent ID, source, scope and enqueue sequence; increment attempt, clear old candidate validation and re-enter normal preparation, validation and publication",
+    "retry": "reuse original intent ID, source, scope and enqueue sequence; increment attempt, take a new queue turn after outstanding work, clear old candidate validation and re-enter normal preparation, validation and publication",
     "prerequisite": "one unclaimed later intent with strict source-ancestor proof may inherit the failed parent scheduling position; immutable queue sequences and independent scope remain unchanged; formal prerequisite publication/release precedes retry",
     "evidence": "append-only intent history retains the full old failure/abort/release evidence and prior candidate identities; no rewrite or second tracker",
     "storage_layout_version": 4
@@ -1747,7 +1747,7 @@
   "integration_conflict_resolution_version": 2,
   "integration_conflict_resolution_contract": {
     "contract": "integration-conflict-resolution/v2",
-    "retry": "integration-retry also accepts exact unallocated INTEGRATION_CONFLICT_BLOCKED history; the current owner must obtain a plan for the same frozen source, scope and queue position",
+    "retry": "integration-retry also accepts exact unallocated INTEGRATION_CONFLICT_BLOCKED history; the current owner must obtain a plan for the same frozen source, scope and original enqueue identity",
     "adoption": "Owner transfers preserve the latest preparation failure and pending merge claim. Abort and release receipts identify the owner at failure.",
     "retried_attempts": "v2 judges the attempt after the last PREPARATION_RETRY_QUEUED: it must be unclaimed, every earlier claimed attempt must have ended in PREPARATION_ABORTED, and only RELEASED earlier candidates may remain",
     "claim": "integration-claim --intent-id ID --resolve-conflicts verifies an actual single-source conflict, honors queue/capacity and allocates the pinned main with a pending frozen merge identity",
@@ -1802,7 +1802,7 @@
   "recovery_guidance_contract": {
     "contract": "recovery-guidance/v1",
     "entrypoint": "recovery-guide --path <checkout> | --intent-id <original-intent>",
-    "observation": "shared repository lock; exact current allocation/owner/task/authority/path/branch/HEAD/CAS and original intent identity",
+    "observation": "shared repository lock; exact current allocation/owner/task/authority/path/branch/HEAD/CAS and original intent identity, raw state and effective state",
     "authority": "read-only; execution_authority=false, execution_guards_checked=false, mutation_performed=false; no eligibility, business completion or publication assertion",
     "steps": "next_steps[].argv is a structured argument list for only the next observed formal step; reobserve_after_each_step=true; never predict future CAS or compute a consumer digest",
     "blocked": "clean unchanged BLOCKED integration -> quarantine -> reobserve QUARANTINED -> formal abort -> guarded release dry-run -> exact cleanup/release proof -> original intent retry dry-run/public plan_id -> normal claim/conflict resolution/fresh validation",

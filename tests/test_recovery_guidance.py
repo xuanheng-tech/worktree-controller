@@ -9,7 +9,7 @@ import pytest
 from tests.test_cleanup_recovery import metadata_bytes
 from tests.test_controlled import _cli, acquire_one, adopt_canonical
 from tests.test_integration_abort import POLICY_THREE_CANDIDATES_V5, _prepared_candidate, _record
-from tests.test_integration_pipeline import _publish, _validate
+from tests.test_integration_pipeline import _claim, _enqueue, _publish, _source, _validate
 from tests.test_shadow import GitRepository, git
 from worktree_controller.git_backend import inventory
 from worktree_controller.lifecycle import acquire_publication_lease, refresh_integration
@@ -56,6 +56,18 @@ def observe(repository, target):
     assert result["mutation_performed"] is result["execution_authority"] is False
     assert result["execution_guards_checked"] is result["task_completed"] is False
     return result
+
+
+def test_refresh_conflict_releases_scope_and_preserves_failed_checkout(blocked):
+    repository, candidate, prior, _ = blocked
+    _, source, _ = _source(repository, task="successor-source", relative_path="src/one.txt",
+                           content="new main update\n")
+    later = _enqueue(repository, task="successor", source_allocation=source)["decision"]
+    assert later["state"] == "QUEUED"
+    _, claim = _claim(repository, task="successor", intent_id=later["intent_id"])
+    assert claim["decision"]["code"] == "INTEGRATION_CANDIDATE_CLAIMED"
+    assert candidate.exists()
+    assert _record(repository, prior["allocation_id"]).lifecycle == "BLOCKED"
 
 
 def test_real_blocked_guidance_recovers_and_readmits_the_same_intent(blocked):

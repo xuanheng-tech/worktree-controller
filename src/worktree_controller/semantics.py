@@ -217,6 +217,22 @@ def integration_prerequisite(intent: IntegrationIntent) -> str | None:
     return value
 
 
+def integration_turn(intent: IntegrationIntent, *, before_prerequisite: bool = False) -> int:
+    """Original enqueue position or the turn assigned to the latest formal retry."""
+    turn = intent.queue_sequence
+    for event in intent.history:
+        if before_prerequisite and event.get("event") == "RETRY_PREREQUISITE_BOUND":
+            break
+        if event.get("event") == "PREPARATION_RETRY_QUEUED":
+            turn = event.get("queue_turn", turn)
+    return turn
+
+
+def next_integration_turn(snapshot: MetadataSnapshot) -> int:
+    return 1 + max((integration_turn(intent) for intent in snapshot.integration_intents.values()),
+                   default=0)
+
+
 def integration_queue_order(
     snapshot: MetadataSnapshot, intent: IntegrationIntent,
 ) -> tuple[int, int | str, int, str]:
@@ -229,9 +245,14 @@ def integration_queue_order(
     if parents and (anchor.queue_sequence <= 0 or anchor.queue_sequence >= intent.queue_sequence
                     or anchor.owner != intent.owner or integration_prerequisite(intent)):
         raise ControllerError("INVALID_METADATA", "invalid prerequisite scheduling relationship")
-    phase = 0 if parents else 1
-    if anchor.queue_sequence > 0:
-        return (1, anchor.queue_sequence, phase, intent.intent_id)
+    turn, phase = integration_turn(intent), 1
+    if parents:
+        binding = next(event for event in anchor.history if event.get("event") == "RETRY_PREREQUISITE_BOUND")
+        if turn == binding.get("prerequisite_queue_turn", intent.queue_sequence):
+            # Priority belongs to the bound attempt. A later retry takes its own turn.
+            turn, phase = integration_turn(anchor, before_prerequisite=True), 0
+    if turn > 0:
+        return (1, turn, phase, intent.intent_id)
     return (0, anchor.enqueued_at, phase, intent.intent_id)
 
 

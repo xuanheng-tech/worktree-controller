@@ -1623,13 +1623,15 @@ This proof grants preparation only; publishing still requires a fresh main base 
 At lease acquisition Controller compares live `origin/main` to the immutable prepared base. If main
 advanced, the candidate enters `NEEDS_REPREPARE`; `integration-refresh` then rebuilds from frozen
 handoffs without rewriting source branches and requires new tests/Snapshot evidence. A true semantic
-conflict enters `ATTENTION_REQUIRED`; other preparation slots and the publisher remain independent.
+conflict enters `ATTENTION_REQUIRED`. The failed checkout and its evidence remain available to the
+owner. Its paths are available for other integrations while the owner clears the failure.
 
 Capability `integration_retry_version` 1 supports an aborted, unpublished intent whose candidate
 has formally been released. Run `integration-retry --intent-id ID --owner OWNER --reason TEXT
 --dry-run`, then repeat the exact request with `--expected-plan-id PLAN_ID`. The plan pins frozen
 source/scope, original queue sequence, failure receipts and queue evidence. Retry increments the
-attempt and clears old candidate, preparation, tests, Snapshot and validation eligibility;
+attempt and takes the next scheduling turn behind existing work. Its immutable enqueue sequence
+remains available for lookup. Retry clears old candidate, preparation, tests, Snapshot and validation eligibility;
 `integration-claim`, validation and publication remain separate mandatory steps. Default retry
 branches have an attempt suffix, so the original failed branch and receipts remain recoverable.
 
@@ -1655,7 +1657,8 @@ enqueue its own formally evidenced handoff and use the same plan/apply entry wit
 `--prerequisite-intent CHILD_ID`. The child must be unclaimed, later in the queue, owned by the same
 integration owner and contain only strict ancestors of the parent source. One append-only parent
 decision gives it the parent's scheduling position before later overlapping waits; earlier
-unrelated intents still fence it. Both stored queue sequences, source identities and scopes stay
+unrelated intents still fence it. If that prerequisite attempt fails, its own formal retry takes a new turn.
+Both stored queue sequences, source identities and scopes stay
 unchanged. The parent stays failed until the prerequisite is formally published, released and
 absorbed into main, then retry it without `--prerequisite-intent`. This entry never broadens scope,
 republishes an existing result or resolves a merge conflict by editing another owner's files.
@@ -2383,7 +2386,7 @@ through ordinary no-change completion and guarded release once occupancy clears.
 Eight installed-tool cases exercise conflict recovery on the original integration intent. A
 prepared candidate is formally aborted and released, an intervening fixture integration changes
 the same file, and the original intent retries, observes a real merge conflict, retries again and
-publishes an exact two-parent resolution through the installed Git Finalizer. Queue position,
+publishes an exact two-parent resolution through the installed Git Finalizer. The original enqueue sequence,
 frozen source and scope stay unchanged; old validation is cleared and explicit fixture content
 and Git review is bound again before publication. Public CLI refusals cover a candidate that was
 never aborted and an aborted candidate that was never released, without editing authority files.

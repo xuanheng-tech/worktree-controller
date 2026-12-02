@@ -10,7 +10,7 @@ from .environment import unsafe_ignored_paths
 from .git_backend import ignored_paths, inventory
 from .lifecycle_history import lifecycle_history
 from .models import ControllerError
-from .semantics import publication_receipt_lease_released
+from .semantics import effective_intent_state, publication_receipt_lease_released
 from .store import MetadataStore
 
 CONTRACT = "recovery-guidance/v1"
@@ -43,10 +43,9 @@ def recovery_guide(repository_path: Path, *, target: Path | None = None,
             intent = snapshot.integration_intents.get(intent_id)
             if intent is None:
                 raise ControllerError("UNKNOWN_INTENT", "integration intent is not registered")
-            item = next((row for row in observed["worktrees"]
-                         if row["allocation_id"] == intent.allocation_id), None)
-            if intent.allocation_id is not None and item is None and intent.state not in {"RELEASED", "ABANDONED"}:
-                raise ControllerError("UNKNOWN_TASK", "intent allocation has no registered checkout")
+            if intent.allocation_id is not None:
+                item = next((row for row in observed["worktrees"]
+                             if row["allocation_id"] == intent.allocation_id), None)
         else:
             try:
                 resolved = str(target.expanduser().resolve(strict=True))
@@ -70,9 +69,13 @@ def recovery_guide(repository_path: Path, *, target: Path | None = None,
         }
         result["decision"] = decision
         if intent is not None:
+            state = effective_intent_state(snapshot, intent)
+            if intent.allocation_id is not None and item is None and state not in {"RELEASED", "ABANDONED"}:
+                raise ControllerError("UNKNOWN_TASK", "intent allocation has no registered checkout")
             decision["intent"] = {field: getattr(intent, field) for field in
                                   ("intent_id", "owner", "state", "blocked_reason", "attempt",
                                    "allocation_id", "queue_sequence", "scope_paths", "source_handoffs")}
+            decision["intent"]["effective_state"] = state
 
         def step(action: str, message: str, argv: list[str] | None = None) -> None:
             value: dict[str, Any] = {"action": action, "message": message}
@@ -104,14 +107,14 @@ def recovery_guide(repository_path: Path, *, target: Path | None = None,
                 blocked_source_error = error
 
     if item is None:
-        if intent.state == "ABANDONED":
+        if state == "ABANDONED":
             decision["terminal_status"] = "ABANDONED"
             decision["terminal_evidence"] = {"intent_id": intent.intent_id, "allocation_id": intent.allocation_id}
             decision["reason"] = "This integration intent was abandoned and cannot be retried"
             step("inspect_queue", "Inspect the abandoned queue state without retrying",
-                 ["worktree-controller", "integration-queue", "--repo", canonical, "--json"])
+                 ["worktree-controller", "integration-queue", "--repo", canonical, "--all", "--json"])
             return result
-        if intent.state == "RELEASED" and intent.allocation_id is not None:
+        if state == "RELEASED" and intent.allocation_id is not None:
             history = lifecycle_history(repository_path, allocation_id=intent.allocation_id,
                                         limit=1)["decision"]
             closed = history["closed_releases"]
@@ -144,8 +147,8 @@ def recovery_guide(repository_path: Path, *, target: Path | None = None,
                  ["worktree-controller", "lifecycle-history", "--repo", canonical,
                   "--allocation-id", intent.allocation_id, "--json"])
             return result
-        decision["reason"] = "The original intent has no live candidate; inspect its retry plan"
-        if intent.state == "ATTENTION_REQUIRED":
+        if state == "ATTENTION_REQUIRED":
+            decision["reason"] = "The original intent has no live candidate; inspect its retry plan"
             step("inspect_retry", "Require complete abort/release proof and unchanged source; "
                  "apply only the returned public plan_id with the identical request",
                  ["worktree-controller", "integration-retry", "--repo", canonical,
@@ -154,7 +157,8 @@ def recovery_guide(repository_path: Path, *, target: Path | None = None,
             step("readmit", "After retry, claim the same intent through ordinary admission; "
                  "resolve conflicts explicitly and run fresh validation")
         else:
-            step("inspect_queue", "Keep the original intent, source, scope and queue position",
+            decision["reason"] = "The intent is waiting for normal integration admission"
+            step("inspect_queue", "Inspect the original intent and its current scheduling position",
                  ["worktree-controller", "integration-queue", "--repo", canonical, "--json"])
         return result
 

@@ -17,7 +17,9 @@ from .semantics import (
     integration_intent_abandoned,
     integration_prerequisite,
     integration_queue_order,
+    integration_turn,
     latest_preparation_event,
+    next_integration_turn,
     scope_digest,
     scopes_overlap,
     unallocated_conflict_event,
@@ -261,7 +263,7 @@ def _prerequisite(
         other.intent_id != parent.intent_id
         and other.allocation_id is not None
         and effective_intent_state(snapshot, other) not in {"RELEASED", "ABANDONED"}
-        and other.queue_sequence > parent.queue_sequence
+        and integration_queue_order(snapshot, other) > integration_queue_order(snapshot, parent)
         and scopes_overlap(other.scope_paths, child.scope_paths)
         for other in snapshot.integration_intents.values()
     ):
@@ -387,6 +389,8 @@ def _plan(
             if effective_intent_state(snapshot, other) not in {"RELEASED", "ABANDONED"}
         },
     }
+    if prerequisite_id is None:
+        value["queue_turn"] = next_integration_turn(snapshot)
     return {**value, "plan_id": _digest(value)}
 
 
@@ -485,6 +489,8 @@ def retry_integration(
                         published_at=None,
                         released_at=None,
                     )
+                    retry_event = {**updated.history[-1], "queue_turn": plan["queue_turn"]}
+                    updated = replace(updated, history=(*updated.history[:-1], retry_event))
                     blocker = _blocking_scope_intent(
                         snapshot, updated, repository_path=repository.canonical_path
                     )
@@ -502,6 +508,9 @@ def retry_integration(
                 }
                 if prerequisite_intent_id:
                     event["prerequisite_intent_id"] = prerequisite_intent_id
+                    event["prerequisite_queue_turn"] = integration_turn(
+                        snapshot.integration_intents[prerequisite_intent_id]
+                    )
                 intent = replace(updated, history=(*updated.history[:-1], event))
                 event["after_intent_sha256"] = _digest(integration_intent_to_dict(intent))
                 intent = replace(intent, history=(*intent.history[:-1], event))

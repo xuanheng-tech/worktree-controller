@@ -100,6 +100,7 @@ from .semantics import (
     integration_queue_order,
     integration_source_evidence,
     latest_preparation_event,
+    next_integration_turn,
     normalize_scope_paths,
     path_in_scopes,
     path_scope_issues,
@@ -242,9 +243,14 @@ def _blocking_scope_intent(
             continue
         if _effective_intent_state(snapshot, other) in TERMINAL_INTEGRATION_STATES:
             continue
-        if other.allocation_id is None and other.blocked_reason:
-            # a failed or abandoned preparation holds no checkout and prepares nothing
-            continue
+        if other.state == "ATTENTION_REQUIRED" and other.blocked_reason:
+            if other.allocation_id is None:
+                continue
+            record = snapshot.records.get(other.allocation_id)
+            if (record is not None and record.lifecycle in {"BLOCKED", "QUARANTINED"}
+                    and latest_preparation_event(other)[0].get("event") == "INTEGRATION_REFRESH_BLOCKED"):
+                # The retained checkout preserves the failure; only a formal retry can prepare again.
+                continue
         if _scopes_overlap(candidate.scope_paths, other.scope_paths):
             if (
                 repository_path is not None
@@ -877,13 +883,7 @@ def enqueue_integration(
                 source_snapshot_ids,
             )
             timestamp = now_iso()
-            queue_sequence = (
-                max(
-                    (current.queue_sequence for current in snapshot.integration_intents.values()),
-                    default=0,
-                )
-                + 1
-            )
+            queue_sequence = next_integration_turn(snapshot)
             provisional = IntegrationIntent(
                 schema_version=INTEGRATION_INTENT_SCHEMA_VERSION,
                 contract_version=INTEGRATION_INTENT_CONTRACT_VERSION,

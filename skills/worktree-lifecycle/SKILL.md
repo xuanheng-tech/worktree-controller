@@ -74,8 +74,9 @@ Controller refusals are specific; act on what they return instead of improvising
   the same intent, lease or run); verify an unknown outcome before retrying and never replay a
   completed action.
 - `NEEDS_REPREPARE` → `integration-refresh` and validate again. A real conflict moves only that
-  intent to `ATTENTION_REQUIRED`; use `integration-retry` and `integration-claim
-  --resolve-conflicts` as advertised. HEAD or scope drift in a candidate → `quarantine`.
+  intent to `ATTENTION_REQUIRED`. Its failed checkout preserves evidence and releases its scope.
+  Follow `recovery-guide` for that checkout. Formal retry takes a new queue turn with the same
+  original source and intent. Use `integration-claim --resolve-conflicts` when advertised. HEAD or scope drift in a candidate → `quarantine`.
 - A publisher receiving `PUBLICATION_TURN_RESERVED` retries after the named intent publishes
   or its priority window expires. On `PUBLICATION_RECOVERY_REQUIRED` from lease acquisition,
   execute `decision.recovery_argv` to complete the remotely verified lease.

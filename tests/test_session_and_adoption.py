@@ -44,6 +44,7 @@ from worktree_controller.lifecycle import (
 )
 from worktree_controller.lifecycle_history import lifecycle_history
 from worktree_controller.models import ControllerError
+from worktree_controller.recovery_guidance import recovery_guide
 from worktree_controller.session import main as session_end
 from worktree_controller.store import MetadataStore
 from worktree_controller.writer_lease import (
@@ -91,6 +92,11 @@ def test_abandoned_preparation_is_terminal_but_an_unexplained_orphan_stays_block
         assert decision["code"] == "INTEGRATION_ABANDONED"
         abandoned = _intent(repository, intent_id)
         assert abandoned.history[-1]["event"] == "PREPARATION_ABANDONED"
+        guide = recovery_guide(repository.repo, intent_id=intent_id)["decision"]
+        assert guide["intent"]["state"] == "ATTENTION_REQUIRED"
+        assert guide["intent"]["effective_state"] == guide["terminal_status"] == "ABANDONED"
+        assert [step["action"] for step in guide["next_steps"]] == ["inspect_queue"]
+        assert "--all" in guide["next_steps"][0]["argv"]
         assert abandoned.history[:-1] == before.history
         assert abandoned.source_handoffs == before.source_handoffs
         assert abandoned.blocked_reason == decision["failure_reason"]
