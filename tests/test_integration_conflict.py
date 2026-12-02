@@ -220,7 +220,7 @@ def test_resolution_rejects_unreviewed_head_or_scope(fault):
         )
 
 
-def test_retry_keeps_scope_order_and_default_claim_still_refuses_conflicts():
+def test_retry_yields_to_queued_overlap_and_default_claim_still_refuses_conflicts():
     with GitRepository(linked=0, policy_text=POLICY_THREE_CANDIDATES_V5) as repository:
         intent_id, _ = failed(repository)
         original = _intent(repository, intent_id)
@@ -230,12 +230,11 @@ def test_retry_keeps_scope_order_and_default_claim_still_refuses_conflicts():
         plan = retry(repository, intent_id, dry_run=True)
         retry(repository, intent_id, expected_plan_id=plan["plan_id"])
         assert retry(repository, intent_id, expected_plan_id=plan["plan_id"])["replay"]
-        blocked = claim_integration(
-            repository.repo, owner=OWNER, intent_id=later["intent_id"], resolve_conflicts=True
-        )
-        assert blocked["decision"]["code"] == "INTEGRATION_WAITING_SCOPE"
-        refused = claim_integration(repository.repo, owner=OWNER, intent_id=intent_id)
-        assert refused["decision"]["code"] == "INTEGRATION_CONFLICT_BLOCKED"
+        waiting = claim_integration(repository.repo, owner=OWNER, intent_id=intent_id, resolve_conflicts=True)
+        assert waiting["decision"]["code"] == "INTEGRATION_WAITING_SCOPE"
+        for current in (later["intent_id"], intent_id):
+            refused = claim_integration(repository.repo, owner=OWNER, intent_id=current)
+            assert refused["decision"]["code"] == "INTEGRATION_CONFLICT_BLOCKED"
 
 
 def test_unresolved_candidate_can_abort_release_and_retry_without_false_publication():
