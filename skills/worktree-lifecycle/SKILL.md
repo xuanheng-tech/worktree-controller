@@ -27,9 +27,13 @@ the exact `--expected-record-version` (CAS) read from `status --json`; reread af
    hook use `worktree-session --path <checkout> --client-id <c> --session-id <s> [--run-id <r>]
    <cmd>` from an ungoverned cwd; it binds the lease, runs the command and closes the session.
    Use a fresh `--run-id` per invocation. Manual execution uses `writer-lease-acquire` and
-   `write-guard`. Never register an unrelated PID. Stop on lease loss.
+   `write-guard`. Never register an unrelated PID. Stop on lease loss. `worktree-session` is for
+   commands that work in the checkout (edits, tests, builds). Run `worktree-controller`,
+   `git-finalize` and `snapshot-runner` as one direct command each: not inside
+   `worktree-session`, and not through a pipe, redirect, `env` or `bash -c`. Those forms run
+   under the kernel floor, where the shared `.git/config` and Controller metadata are read-only.
 4. **Deliver the branch.** Validate, review and commit with `$git-change-delivery`; publish the
-   task branch (`--publish-existing-branch` on first push).
+   task branch (`--publish-existing-branch` on first push), as a direct command.
 5. **Hand off.** `handoff --path --expected-record-version --kind integration-ready --commit <oid>
    --finalizer-record-id <id>`; add `--scope-changed` only for an unscoped task. `preserved` is
    for recoverable work that is not integration-ready. A handoff checkout is write-fenced.

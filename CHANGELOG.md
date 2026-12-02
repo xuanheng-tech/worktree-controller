@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.39.1
+
+- **A checkout removed by another session no longer breaks floored commands**. The kernel
+  floor (`writer-session floor-exec`) and the managed `worktree-session` floor discover
+  sibling linked worktrees before bwrap mounts them. When another session or the retention
+  reconciler released one in between, bwrap failed the whole command with
+  `Can't find source path <worktree>`. Sibling linked worktrees are now mounted with
+  `--ro-bind-try`: a vanished checkout has nothing left to protect, so it is skipped, and every
+  checkout still present stays kernel read-only. The canonical checkout and the Git common dir
+  keep the strict `--ro-bind`.
+- **`worktree-lifecycle` states where governance CLIs run**. `worktree-controller`,
+  `git-finalize` and `snapshot-runner` are run as single direct commands, not inside
+  `worktree-session` or a pipe, redirect, `env` or `bash -c` wrapper. Inside the floor the
+  shared `.git/config` is read-only, so a first publication would push but fail to record its
+  upstream.
+
 ## 1.39.0
 
 - **Grok and AGY shell calls run under the kernel write floor**: the hooks for all four

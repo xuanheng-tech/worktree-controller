@@ -328,3 +328,48 @@ def test_rewritten_claude_command_restores_cwd_and_exit_status(tmp_path: Path) -
     script = rewritten.replace(launcher, str(stand_in)) + '; echo "rc=$? cwd=$PWD"'
     result = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True)
     assert result.stdout.strip() == "rc=0 cwd=/usr"
+
+
+@needs_bwrap
+def test_floor_survives_a_worktree_removed_after_discovery(tmp_path: Path) -> None:
+    """Another session may release a checkout between discovery and bwrap's mount."""
+    with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
+        adopt_canonical(repository)
+        vanishing, _ = acquire_one(repository, task="floor-v1", authority="floor-v1")
+        kept, _ = acquire_one(repository, task="floor-v2", authority="floor-v2")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        prefix = _floor_prefix(repository, set(), outside, tmp_path / "home")
+        assert ["--ro-bind-try", str(vanishing.resolve()), str(vanishing.resolve())] == prefix[
+            prefix.index(str(vanishing.resolve())) - 1 : prefix.index(str(vanishing.resolve())) + 2
+        ]
+        assert prefix[prefix.index(str(repository.repo.resolve())) - 1] == "--ro-bind"
+        shutil.rmtree(vanishing)
+
+        ran = _run_floor(prefix, "echo ok > free.txt", outside)
+        assert ran.returncode == 0, ran.stderr
+        denied = _run_floor(prefix, f"touch {shlex.quote(str(kept / 'new.txt'))}", outside)
+        assert denied.returncode != 0
+        assert not (kept / "new.txt").exists()
+
+
+@needs_bwrap
+def test_writer_session_survives_a_sibling_removed_after_inventory(tmp_path: Path) -> None:
+    from worktree_controller import writer_session
+
+    with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
+        adopt_canonical(repository)
+        held, _ = acquire_one(repository, task="floor-w1", authority="floor-w1")
+        sibling, _ = acquire_one(repository, task="floor-w2", authority="floor-w2")
+        argv = writer_session._worktree_mount_isolation_command(
+            ["/bin/sh", "-c", f"touch {shlex.quote(str(held / 'ok.txt'))}"],
+            worktree_path=held,
+        )
+        position = argv.index(str(sibling.resolve()))
+        assert argv[position - 1] == "--ro-bind-try"
+        assert argv[argv.index(str(repository.repo.resolve())) - 1] == "--ro-bind"
+        shutil.rmtree(sibling)
+
+        ran = subprocess.run(argv, capture_output=True, text=True, check=False)
+        assert ran.returncode == 0, ran.stderr
+        assert (held / "ok.txt").exists()

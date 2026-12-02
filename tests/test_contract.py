@@ -75,7 +75,7 @@ def test_public_contract_matches_package_and_commands(tmp_path: Path) -> None:
     with (ROOT / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)["project"]
     assert contract["schema_version"] == SCHEMA_VERSION == 1
-    assert contract["contract_version"] == 62
+    assert contract["contract_version"] == 63
     assert contract["sandbox_mode_version"] == 2
     assert contract["conflict_check_version"] == 1
     assert contract["hook_adapter_version"] == 1
@@ -168,7 +168,7 @@ def test_public_contract_matches_package_and_commands(tmp_path: Path) -> None:
         "release",
     ]
     assert contract["metadata_schema_version"] == 4
-    assert contract["tool_version"] == project["version"] == __version__ == "1.39.0"
+    assert contract["tool_version"] == project["version"] == __version__ == "1.39.1"
     assert contract["aborted_integration_branch_retirement_version"] == 1
     assert contract["drifted_handoff_reopen_version"] == 1
     assert (
@@ -236,6 +236,7 @@ def test_public_contract_matches_package_and_commands(tmp_path: Path) -> None:
         "close-delivered",
         "archive-retained",
         "integration-abandon",
+        "integration-adopt",
         "integration-abort",
         "integration-retry",
         "park",
@@ -326,7 +327,7 @@ def test_release_versions_are_independently_declared_and_advertised(capsys) -> N
         == 1
     )
 
-    assert payload["tool_version"] == contract["tool_version"] == "1.39.0"
+    assert payload["tool_version"] == contract["tool_version"] == "1.39.1"
     assert advertised["writer_lease_schema_version"] == contract["writer_lease_schema_version"] == 3
     assert advertised["holder_resolver_version"] == contract["holder_resolver_version"] == 2
     assert (

@@ -1133,7 +1133,10 @@ def _worktree_mount_isolation_command(
             ro_roots.append(candidate)
     ro_roots.sort(key=lambda p: (len(p.parts), str(p)))
     for ro_root in ro_roots:
-        argv.extend(["--ro-bind", str(ro_root), str(ro_root)])
+        # Sibling checkouts can be removed by other sessions before bwrap mounts them;
+        # only the canonical checkout and the common dir must exist for the session.
+        flag = "--ro-bind" if ro_root in (canonical_root, common_dir) else "--ro-bind-try"
+        argv.extend([flag, str(ro_root), str(ro_root)])
 
     # Allow only the minimal Git shared subpaths needed for linked-worktree Git ops
     # (objects + remote-tracking refs/FETCH_HEAD for fetch + this worktree's own

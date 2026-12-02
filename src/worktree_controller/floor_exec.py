@@ -174,12 +174,16 @@ def mount_arguments(
 ) -> list[str]:
     """bwrap mount arguments, ordered so later (narrower) binds win."""
     read_only: list[Path] = []
+    # Another session may remove a linked worktree between discovery and bwrap's mount;
+    # a vanished checkout has nothing left to protect, so its bind must not fail the command.
+    vanishable: set[Path] = set()
     read_write: list[Path] = []
     for repository in repositories:
         if repository.protected:
             read_only.append(repository.canonical)
         read_only.append(repository.common_dir)
         read_only.extend(repository.linked)
+        vanishable.update(path for path in repository.linked if path not in writable)
         held = [path for path in repository.linked if path in writable]
         read_write.extend(repository.common_dir / name for name in _COMMON_WRITABLE)
         # repo.lock stays writable so read-only Controller queries can take their shared flock.
@@ -190,7 +194,8 @@ def mount_arguments(
                 read_write.extend((path, repository.linked[path]))
     arguments: list[str] = []
     for path in sorted(set(read_only), key=lambda p: (len(p.parts), str(p))):
-        arguments += ["--ro-bind", str(path), str(path)]
+        flag = "--ro-bind-try" if path in vanishable else "--ro-bind"
+        arguments += [flag, str(path), str(path)]
     for path in sorted(set(read_write), key=lambda p: (len(p.parts), str(p))):
         if os.path.lexists(path):
             arguments += ["--bind", str(path), str(path)]
