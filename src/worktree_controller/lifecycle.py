@@ -2185,7 +2185,20 @@ def _acquire_once(
         if resource_request is not None:
             AdmissionLedger().bind(resource_request, transaction_id=transaction_id,
                                    allocation_id=record.allocation_id)
-        store.write_transaction(transaction_id, journal)
+        try:
+            store.write_transaction(transaction_id, journal)
+        except (ControllerError, OSError):
+            # No Git effect precedes a durable journal; free the bound reservation
+            # so the same request can be retried (a read-only repository refuses here).
+            # A reset that cannot prove it leaves the reservation to formal recovery.
+            if resource_request is not None:
+                from .resource_admission import fingerprint
+
+                with suppress(ControllerError, OSError):
+                    AdmissionLedger().reset_no_effect_acquire(
+                        store, fingerprint(resource_request), apply=True
+                    )
+            raise
         _crash_point("acquire_prepared")
         target_path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         try:

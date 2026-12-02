@@ -672,6 +672,36 @@ def acquire_evidence_terminal(store: MetadataStore, transaction: str) -> str | N
     return None
 
 
+def acquire_unjournaled_no_effect(
+    store: MetadataStore, transaction: str, *, allocation: str, target_path: str, branch: str
+) -> bool:
+    """Prove an acquire whose admission binding outlived a journal never written.
+
+    The host ledger binds the reservation before the repository journal is
+    written, so a journal write that failed (a read-only repository) or was
+    interrupted leaves a bound reservation with no journal. Git effects begin
+    only after the journal is durable; the absence of the journal itself plus
+    the total absence the PREPARED no-effect shape requires proves nothing ran.
+    """
+    try:
+        UUID(transaction)
+    except ValueError:
+        return False
+    if os.path.lexists(store.transactions_dir / f"{transaction}.json"):
+        return False
+    common_dir = store.root.parents[1]
+    target = Path(target_path)
+    _oid, branch_state = _branch_ref_state(common_dir, f"refs/heads/{branch}")
+    _key, _head, registration = _worktree_registration(common_dir, target)
+    return (
+        registration == "absent"
+        and branch_state == "absent"
+        and _target_state(target) == "absent"
+        and not os.path.lexists(store.records_dir / f"{allocation}.json")
+        and _allocation_bound_anywhere(store, allocation) == "unbound"
+    )
+
+
 def integration_refresh_terminal(store: MetadataStore, transaction: str) -> str | None:
     """Close an interrupted refresh on ref/record state, never on phase alone.
 

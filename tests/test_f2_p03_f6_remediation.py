@@ -15,7 +15,6 @@ import pytest
 
 from tests.test_controlled import acquire_one, adopt_canonical, handoff_one
 from tests.test_host_hook_security import (
-    FLOOR_CLIENTS,
     ROOT,
     _assert_floor_rewrite,
     _assert_hook_decision,
@@ -161,13 +160,10 @@ def test_f2_hook_blocks_ungoverned_forged_and_cross_checkout_worktree_session(
         for command in denied_commands:
             entry, payload = _build_shell_hook_payload(client, repository.repo, command)
             res = _invoke_hook(tmp_path, entry_name=entry, event="PreToolUse", payload=payload, fake_home=fake_home)
-            if client in FLOOR_CLIENTS:
-                # Floor clients hand a plain trusted worktree-session call to worktree-session,
-                # whose own refusals are proved with zero side effects in the test below; any
-                # other form runs under the kernel floor.
-                _assert_floor_or_trusted_governance(client, command, res)
-            else:
-                _assert_hook_decision(client, res, allow=False)
+            # A plain trusted worktree-session call goes to worktree-session, whose own
+            # refusals are proved with zero side effects in the test below; any other
+            # form runs under the kernel floor.
+            _assert_floor_or_trusted_governance(client, command, res)
 
         # Untrusted PATH shadowing bare `worktree-session` must fail closed.
         evil_dir = tmp_path / "evil-ws"
@@ -188,11 +184,8 @@ def test_f2_hook_blocks_ungoverned_forged_and_cross_checkout_worktree_session(
             fake_home=fake_home,
             extra_env={"PATH": f"{evil_dir}:{fake_home / '.local/bin'}:{os.environ.get('PATH', '')}"},
         )
-        if client in FLOOR_CLIENTS:
-            # An untrusted binary on PATH is never exempt from the floor.
-            _assert_floor_rewrite(client, res_shadow)
-        else:
-            _assert_hook_decision(client, res_shadow, allow=False)
+        # An untrusted binary on PATH is never exempt from the floor.
+        _assert_floor_rewrite(client, res_shadow)
 
         # Positive: verified Controller-managed ACTIVE linked worktree + safe inner command & --help.
         allowed_commands = [
@@ -212,7 +205,7 @@ def _assert_floor_or_trusted_governance(
     consumer = runpy.run_path(str(ROOT / "scripts/controller-consumer"))
     if command.startswith("worktree-session ") and consumer["_is_simple_command"](command):
         assert res.returncode == 0, res.stderr
-        assert "hookSpecificOutput" not in res.stdout
+        assert ("overwrite" if client == "agy" else "hookSpecificOutput") not in res.stdout
     else:
         _assert_floor_rewrite(client, res)
 
@@ -365,7 +358,7 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
                 tmp_path, entry_name=entry, event="PreToolUse", payload=payload,
                 fake_home=fake_home, extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=True, command=command)
+            _assert_shell_decision(client, res, command=command)
 
         denied_commands = [
             # Excluded host-admin verbs
@@ -422,7 +415,7 @@ def test_p03_agent_session_structured_allowlist_and_denials(tmp_path: Path, clie
                 tmp_path, entry_name=entry, event="PreToolUse", payload=payload,
                 fake_home=fake_home, extra_env=extra_env,
             )
-            _assert_shell_decision(client, res, allow=False, command=command)
+            _assert_shell_decision(client, res, command=command)
 
 
 @pytest.mark.parametrize("client", ["agy", "claude", "codex", "grok"])
@@ -432,7 +425,6 @@ def test_p03_every_refusal_guidance_command_is_reachable_in_denied_context(
     """Invariant: every backticked command suggested in a refusal MUST pass replay in the same context."""
     with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
         adopt_canonical(repository)
-        unleased_wt, _ = acquire_one(repository, task="unleased-p03", authority="unleased-p03")
         outside_dir = tmp_path / "outside"
         outside_dir.mkdir()
         # Real Controller returns NOT_APPLICABLE (allow) for ungoverned outside_dir on `cd`.
@@ -466,7 +458,7 @@ def test_p03_every_refusal_guidance_command_is_reachable_in_denied_context(
 
         # 2. Canonical trusted host dir write refusal
         h_entry, h_payload = _build_write_hook_payload(
-            client, repository.repo, fake_home / ".config/worktree-controller/canonical-readonly-clis.toml"
+            client, repository.repo, fake_home / ".config/worktree-controller/floor.toml"
         )
         res_host = _invoke_hook(
             tmp_path, entry_name=h_entry, event="PreToolUse", payload=h_payload,
@@ -474,35 +466,8 @@ def test_p03_every_refusal_guidance_command_is_reachable_in_denied_context(
         )
         _assert_hook_decision(client, res_host, allow=False)
         assert_suggested_commands_reachable(repository.repo, _refusal_text(client, res_host))
-
-        if client in FLOOR_CLIENTS:
-            # Floor clients never refuse a shell call, so there is no shell refusal to replay.
-            return
-
-        # 3. Canonical shell refusal (direct rclone & F2 non-governed worktree-session)
-        for bad_shell in (
-            "rclone copy /tmp/a gdrive:b",
-            f"worktree-session --path {outside_dir} --client-id claude --session-id s1 -- true",
-        ):
-            s_entry, s_payload = _build_shell_hook_payload(client, repository.repo, bad_shell)
-            res_shell = _invoke_hook(
-                tmp_path, entry_name=s_entry, event="PreToolUse", payload=s_payload,
-                fake_home=fake_home, extra_env=extra_env,
-            )
-            _assert_hook_decision(client, res_shell, allow=False)
-            assert_suggested_commands_reachable(repository.repo, _refusal_text(client, res_shell))
-
-        # 4. Unleased linked-worktree entitlement refusal
-        u_entry, u_payload = _build_shell_hook_payload(client, unleased_wt, "python3 -c 'print(1)'")
-        res_unleased = _invoke_hook(
-            tmp_path, entry_name=u_entry, event="PreToolUse", payload=u_payload,
-            fake_home=fake_home, extra_env=extra_env,
-        )
-        if client == "agy":
-            assert json.loads(res_unleased.stdout)["decision"] == "deny"
-        else:
-            assert res_unleased.returncode == 2
-        assert_suggested_commands_reachable(unleased_wt, _refusal_text(client, res_unleased))
+        # Shell calls are never refused (they run under the kernel floor), so no shell
+        # refusal remains to replay.
 
 
 # ---------------------------------------------------------------------------

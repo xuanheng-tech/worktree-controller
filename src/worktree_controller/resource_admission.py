@@ -751,7 +751,7 @@ class AdmissionLedger:
         The caller holds the repository flock. Neither an error code nor a missing
         allocation alone authorizes dropping the attempted reservation identity.
         """
-        from .transaction_scope import acquire_evidence_terminal
+        from .transaction_scope import acquire_evidence_terminal, acquire_unjournaled_no_effect
 
         if not store.flock_held:
             raise ControllerError("MISSING_REPOSITORY_LOCK", "acquire recovery requires its flock")
@@ -782,24 +782,42 @@ class AdmissionLedger:
             None,
         )
         journal_path = store.transactions_dir / f"{transaction}.json"
+        request = row["request"]
+        journal: dict[str, Any] | None
         if proof is None:
-            if acquire_evidence_terminal(store, transaction) != "ACQUIRE_NO_EFFECT_SUPERSEDED":
+            if acquire_evidence_terminal(store, transaction) == "ACQUIRE_NO_EFFECT_SUPERSEDED":
+                journal = store._read_json(journal_path)
+            elif acquire_unjournaled_no_effect(
+                store,
+                transaction,
+                allocation=str(row.get("allocation_id")),
+                target_path=str(request.get("target_path")),
+                branch=str(request.get("arguments", {}).get("branch")),
+            ):
+                journal = None
+            else:
                 return False
-            journal = store._read_json(journal_path)
         else:
             journal = proof.get("journal")
-            if not isinstance(journal, dict):
+            if journal is None:
+                if journal_path.exists():
+                    raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "no-effect journal changed")
+            elif not isinstance(journal, dict):
                 raise ControllerError(
                     "ADMISSION_RECOVERY_REQUIRED", "no-effect proof is incomplete"
                 )
-            if journal_path.exists() and store._read_json(journal_path) != journal:
+            elif journal_path.exists() and store._read_json(journal_path) != journal:
                 raise ControllerError("ADMISSION_RECOVERY_REQUIRED", "no-effect journal changed")
-        request = row["request"]
         if (
             request.get("kind", "checkout") != "checkout"
             or request["common_dir"] != str(store.root.parents[1])
             or request["repository_id"] != store._read_json(store.repo_file).get("repository_id")
-            or journal.get("transaction_id") != transaction
+        ):
+            raise ControllerError(
+                "ADMISSION_RECOVERY_REQUIRED", "no-effect journal identity differs"
+            )
+        if journal is not None and (
+            journal.get("transaction_id") != transaction
             or journal.get("command") != "acquire"
             or journal.get("phase") not in {"PREPARED", "WORKTREE_ADDED"}
             or tuple(

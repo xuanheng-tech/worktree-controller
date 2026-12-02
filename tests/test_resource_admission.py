@@ -73,6 +73,60 @@ def test_failed_acquire_retains_uncertainty_and_only_retries_proved_no_effect(
             )
 
 
+def test_failed_journal_write_frees_the_bound_reservation_for_retry(host, monkeypatch):
+    """A read-only repository (the agent write floor) refuses the journal after the
+    host ledger bound the reservation; the same request must stay retryable."""
+    _, ledger, _ = host
+    with GitRepository(linked=0, policy_text=POLICY) as repository:
+        adopt_canonical(repository)
+        original = MetadataStore.write_transaction
+
+        def read_only(self, transaction_id, payload):
+            raise OSError(errno.EROFS, "Read-only file system")
+
+        monkeypatch.setattr(MetadataStore, "write_transaction", read_only)
+        with pytest.raises(OSError, match="Read-only"):
+            acquire_one(repository)
+        row = next(iter(ledger.read()["requests"].values()))
+        assert row["state"] == "WAITING" and "transaction_id" not in row
+        proof = next(event for event in row["history"] if "terminal_evidence" in event)
+        assert proof["terminal_evidence"] == "ACQUIRE_NO_EFFECT_SUPERSEDED"
+        assert proof["journal"] is None
+        monkeypatch.setattr(MetadataStore, "write_transaction", original)
+        _, acquired = acquire_one(repository)
+        assert acquired["decision"]["code"] == "ACQUIRED"
+
+
+def test_reservation_bound_without_journal_settles_through_reconcile(host, monkeypatch):
+    """The state 1.38 left behind: bound reservation, no journal, no Git effect."""
+    _, ledger, _ = host
+    with GitRepository(linked=0, policy_text=POLICY) as repository:
+        adopt_canonical(repository)
+        original = MetadataStore.write_transaction
+
+        def read_only(self, transaction_id, payload):
+            raise OSError(errno.EROFS, "Read-only file system")
+
+        original_reset = resources.AdmissionLedger.reset_no_effect_acquire
+        monkeypatch.setattr(MetadataStore, "write_transaction", read_only)
+        monkeypatch.setattr(
+            resources.AdmissionLedger, "reset_no_effect_acquire", lambda *a, **k: False
+        )
+        with pytest.raises(OSError, match="Read-only"):
+            acquire_one(repository)
+        monkeypatch.setattr(resources.AdmissionLedger, "reset_no_effect_acquire", original_reset)
+        row = next(iter(ledger.read()["requests"].values()))
+        assert row["state"] == "RESERVED" and row["transaction_id"]
+        outcome = resources.reconcile(repository_path=repository.repo, apply=True)["decision"][
+            "outcomes"
+        ][0]
+        assert outcome["terminal_evidence"] == "ACQUIRE_NO_EFFECT_SUPERSEDED"
+        assert next(iter(ledger.read()["requests"].values()))["state"] == "WAITING"
+        monkeypatch.setattr(MetadataStore, "write_transaction", original)
+        _, acquired = acquire_one(repository)
+        assert acquired["decision"]["code"] == "ACQUIRED"
+
+
 def test_no_effect_settlement_recovers_after_journal_removal(host, monkeypatch):
     _, ledger, _ = host
     with GitRepository(linked=0, policy_text=POLICY) as repository:
@@ -397,6 +451,12 @@ def test_abandoned_claim_preserves_uncertain_or_attempted_requests(
     before = ledger.path.read_bytes()
     outcome = next(item for item in resources.reconcile(repository_path=repository.repo, apply=True)["decision"]["outcomes"]
                    if item["request_id"] == key)
+    if uncertainty == "transaction":
+        # A bound attempt that never journaled and left no Git or record effect is
+        # proved no-effect and returns to WAITING; it is still never cancelled here.
+        assert outcome["terminal_evidence"] == "ACQUIRE_NO_EFFECT_SUPERSEDED"
+        assert outcome["state"] == "WAITING"
+        return
     assert "blocker" in outcome and outcome["state"] != "CANCELLED"
     assert ledger.path.read_bytes() == before
 

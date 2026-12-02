@@ -1,3 +1,3 @@
 """Worktree lifecycle controller."""
 
-__version__ = "1.38.0"
+__version__ = "1.39.0"

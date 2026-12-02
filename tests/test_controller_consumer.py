@@ -130,20 +130,100 @@ def test_direct_cd_only_bash_call_runs_under_the_floor(consumer, monkeypatch, ca
     assert "-- 'cd /tmp';" in updated["command"]
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "cd /tmp && rm -rf /tmp/x",
-        "cd /tmp; echo hi",
-        "cd $(pwd)",
-        "cd /tmp\nls",
-        "cd",
-        "cd /tmp /var",
-    ],
-)
-def test_compound_or_malformed_cd_commands_remain_exec_on_current_cwd(consumer, command):
-    payload = {"tool_name": "Bash", "tool_input": {"command": command}}
-    assert consumer["change_directory_target"](payload, "/fixture") is None
+def _pretool(consumer, monkeypatch, client_id, payload, *, hosted=False):
+    monkeypatch.delenv("CONTROLLER_WRITER_CONTEXT", raising=False)
+    monkeypatch.delenv("CONTROLLER_WRITER_MODE", raising=False)
+    if hosted:
+        monkeypatch.setenv("CONTROLLER_WRITER_MODE", "host-managed-v2")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    calls = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    return consumer["hook"]("PreToolUse", client_id), calls
+
+
+def _grok_shell(command, **extra):
+    return {
+        "hook_event_name": "PreToolUse",
+        "cwd": "/fixture",
+        "sessionId": "grok-session",
+        "toolName": "run_terminal_command",
+        "toolInput": {"command": command, "cwd": "/fixture/sub", "timeout": 30},
+        **extra,
+    }
+
+
+def _agy_call(name, args):
+    return {
+        "hookEventName": "PreToolUse",
+        "cwd": "/fixture",
+        "conversationId": "agy-conversation",
+        "toolCall": {"id": "tc-1", "name": name, "args": args},
+    }
+
+
+def test_grok_shell_call_is_rewritten_as_the_whole_tool_input(consumer, monkeypatch, capsys):
+    rc, calls = _pretool(consumer, monkeypatch, "grok", _grok_shell("echo 中文 > out.txt"))
+    assert rc == 0 and calls == []
+    output = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "allow"
+    updated = output["updatedInput"]
+    # Grok applies updatedInput as the whole input: every other field must survive.
+    assert {k: v for k, v in updated.items() if k != "command"} == {"cwd": "/fixture/sub", "timeout": 30}
+    assert updated["command"].endswith("--client-id grok --session-id grok-session -- 'echo 中文 > out.txt'")
+    assert "--report-cwd" not in updated["command"]
+
+
+def test_grok_truncated_shell_input_is_denied_not_run_unfloored(consumer, monkeypatch, capsys):
+    payload = _grok_shell("echo big [truncated]", toolInputTruncated=True)
+    with pytest.raises(ValueError, match="script file"):
+        _pretool(consumer, monkeypatch, "grok", payload)
+    assert capsys.readouterr().out == ""
+
+
+def test_agy_shell_call_is_rewritten_through_overwrite(consumer, monkeypatch, capsys):
+    rc, calls = _pretool(
+        consumer, monkeypatch, "agy", _agy_call("run_command", {"CommandLine": "touch x", "Cwd": "/fixture"})
+    )
+    assert rc == 0 and calls == []
+    output = json.loads(capsys.readouterr().out)
+    # AGY merges overwrite into the arguments; Cwd stays as the call set it.
+    assert output["decision"] == "allow" and output["overwrite"].keys() == {"CommandLine"}
+    assert output["overwrite"]["CommandLine"].endswith(
+        "--client-id agy --session-id agy-conversation -- 'touch x'"
+    )
+
+
+def test_agy_input_to_a_running_command_passes(consumer, monkeypatch, capsys):
+    rc, calls = _pretool(consumer, monkeypatch, "agy", _agy_call("send_command_input", {"Input": "y\n"}))
+    assert rc == 0 and calls == []
+    assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+
+
+@pytest.mark.parametrize("command", [None, "", "   ", ["ls"]])
+def test_missing_shell_command_is_refused(consumer, monkeypatch, command):
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": "/fixture",
+        "session_id": "native-session",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    with pytest.raises(ValueError, match="shell command is missing"):
+        _pretool(consumer, monkeypatch, "claude", payload)
+
+
+def test_hosted_shell_call_only_checks_host_entitlement(consumer, monkeypatch, capsys):
+    payload = _grok_shell("rm -rf /fixture/canonical")
+    rc, calls = _pretool(consumer, monkeypatch, "grok", payload, hosted=True)
+    assert rc == 0
+    # worktree-session's kernel sandbox already holds the canonical boundary.
+    assert calls == [[str(Path.home() / ".local/bin/worktree-controller"), "writer-session",
+                      "host-check", "/fixture", "--access", "exec"]]
+    assert capsys.readouterr().out == ""
 
 
 def test_consumer_declares_the_controller_capability_it_relies_on(consumer):

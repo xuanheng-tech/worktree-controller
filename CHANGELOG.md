@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.39.0
+
+- **Grok and AGY shell calls run under the kernel write floor**: the hooks for all four
+  clients now rewrite every shell call to `writer-session floor-exec`, each in its client's
+  own protocol. Claude, Codex and Grok receive `hookSpecificOutput.updatedInput` (Grok applies
+  it as the whole tool input, so every other field such as `cwd` and `timeout` is kept). AGY
+  receives `{"decision": "allow", "overwrite": {"CommandLine": ...}}`, which AGY merges into
+  the call's arguments. A truncated Grok input is refused, because Grok refuses to rewrite
+  one; put the command in a script file and run that file instead. AGY `send_command_input`
+  passes, since it only writes to a command that is already floored. Both clients were
+  verified with real `grok -p` / `agy -p` runs:
+  - the command runs in its own user and mount namespace with `CONTROLLER_FLOOR=1`;
+  - canonical writes fail with `EROFS`;
+  - reads, UTF-8 arguments and exit codes pass through.
+- **The shell text classifier is removed (Stage C)**. Read-only command lists, Git/sed/systemctl
+  argument parsing, the `canonical-readonly-clis.toml` allowlist, the structured
+  `research-workspace job` / `agent-session` validators and the `cd`-only shortcut are gone,
+  about 1,900 lines. The kernel floor decides what a shell call may write. Host-only
+  `agent-session` / `research-workspace` verbs refuse agent callers themselves (Agent
+  Toolchain 1.4.5). Hosted (`worktree-session`) shell calls only pass the exact `host-check`,
+  because the session's own sandbox holds the canonical boundary. Write tools keep their
+  target checks. `~/.config/worktree-controller/canonical-readonly-clis.toml` is no longer
+  read.
+- **Acquire admission recovery**: a failed journal write after the host ledger bound the
+  reservation (for example from a read-only repository) no longer leaves the request stuck
+  in `ADMISSION_RECOVERY_REQUIRED`. Acquire resets it at once. A reservation an earlier
+  version left bound without a journal settles through `admission-queue --apply` as
+  `ACQUIRE_NO_EFFECT_SUPERSEDED`. That settlement requires proof that the journal, target,
+  branch, registration, record and binding are all absent.
+- CLI contract (`62`), capabilities and storage layout (`5`) are unchanged.
+
 ## 1.38.0
 
 - **`controller-self-update`**: a fixed entry agents use instead of a trusted host terminal to
