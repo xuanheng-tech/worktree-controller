@@ -335,7 +335,7 @@ def _terminal(
     except ControllerError as error:
         return {
             "code": "NO_TERMINAL_ACTION",
-            "reason": error.message if hasattr(error, "message") else str(error),
+            "reason": str(error),
             "blocker": error.code,
         }
     decision = payload.get("decision")

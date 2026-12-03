@@ -243,7 +243,7 @@ def bind_session(
                 lease_id=lease["lease_id"],
                 holder=WriterHolder(**holder),
             )
-        except Exception as release_failure:
+        except (ControllerError, OSError) as release_failure:
             # The host still knows this exact lease and releases it with its own cleanup.
             outcome = {
                 "lease_id": lease["lease_id"],

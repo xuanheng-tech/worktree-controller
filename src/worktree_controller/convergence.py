@@ -546,8 +546,6 @@ def last_applied_pass(common_dir: Path) -> dict[str, Any] | None:
         try:
             with lock_path.open("rb") as handle:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return report
         except OSError:
             return report
         report = {**report, "state": "INTERRUPTED"}

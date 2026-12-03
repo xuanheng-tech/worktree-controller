@@ -791,23 +791,26 @@ def _parse_packed_head_refs(common_dir: Path) -> dict[str, str]:
     """Return {branch_name: oid} for refs/heads/* entries in common_dir/packed-refs."""
     packed = common_dir / "packed-refs"
     refs: dict[str, str] = {}
-    if not packed.is_file() or packed.is_symlink():
-        return refs
+    if packed.is_symlink():
+        raise ControllerError("GIT_ERROR", f"packed-refs must not be a symlink: {packed}")
     try:
-        for raw_line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or line.startswith("^"):
-                continue
-            parts = line.split(" ", 1)
-            if len(parts) != 2:
-                continue
-            oid, refname = parts
-            if refname.startswith("refs/heads/") and _OID_RE.match(oid):
-                branch = refname.removeprefix("refs/heads/")
-                if _validate_branch_name(branch) == branch:
-                    refs[branch] = oid
-    except OSError:
+        content = packed.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
         return refs
+    except OSError as exc:
+        raise ControllerError("GIT_ERROR", f"cannot read packed-refs: {exc}") from exc
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("^"):
+            continue
+        parts = line.split(" ", 1)
+        if len(parts) != 2:
+            continue
+        oid, refname = parts
+        if refname.startswith("refs/heads/") and _OID_RE.match(oid):
+            branch = refname.removeprefix("refs/heads/")
+            if _validate_branch_name(branch) == branch:
+                refs[branch] = oid
     return refs
 
 

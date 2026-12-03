@@ -320,7 +320,7 @@ def process_group_is_live(holder: WriterHolder) -> bool:
                 if cut != -1 and raw[cut + 2 : cut + 3] in {"Z", "X"}:
                     continue
                 return True
-        except (ProcessLookupError, PermissionError, OSError):
+        except OSError:
             continue
     return False
 

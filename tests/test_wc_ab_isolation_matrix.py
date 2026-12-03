@@ -523,3 +523,28 @@ for name in sys.argv[3:]:
             path = base / name
             assert (path.read_bytes() if path.exists() else None) == original
         assert (common / "packed-refs").read_bytes() == packed_before
+
+
+def test_parse_packed_head_refs_fails_closed_on_unreadable_or_symlink(tmp_path: Path) -> None:
+    from worktree_controller.models import ControllerError
+    from worktree_controller.writer_session import _parse_packed_head_refs
+
+    assert _parse_packed_head_refs(tmp_path) == {}
+
+    target = tmp_path / "other"
+    target.write_text("# pack-refs\n", encoding="utf-8")
+    packed = tmp_path / "packed-refs"
+    packed.symlink_to(target)
+    with pytest.raises(ControllerError) as sym_exc:
+        _parse_packed_head_refs(tmp_path)
+    assert sym_exc.value.code == "GIT_ERROR"
+    packed.unlink()
+
+    packed.write_text("0" * 40 + " refs/heads/main\n", encoding="utf-8")
+    packed.chmod(0o000)
+    try:
+        with pytest.raises(ControllerError) as perm_exc:
+            _parse_packed_head_refs(tmp_path)
+        assert perm_exc.value.code == "GIT_ERROR"
+    finally:
+        packed.chmod(0o600)
