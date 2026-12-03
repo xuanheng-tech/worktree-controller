@@ -17,6 +17,14 @@ Git reference transaction installs it only if the name is still absent. Existing
 loose and packed tags, canonical contents and branch refs retain their protections.
 A literal newline inside a quoted argument is accepted in a direct invocation of a trusted
 governance CLI. A command separator outside quotes still routes the shell through the floor.
+The consumer verifies installed governance executables against the host tool directories.
+Commands starting in a protected canonical checkout see those directories and the Controller
+configuration as read-only. This protects the tools and configuration used by the next call.
+
+Use the installed rclone client for Drive access. Check access from the intended checkout
+with `rclone lsjson --max-depth 1 REMOTE:PATH`. A listing and a shell pipeline both run
+under that checkout's write floor. In Bash, enable `pipefail` when checking a piped listing
+so that an rclone failure is visible in the pipeline status.
 
 Execution and writer admission inspect typed bindings for the requested allocation. Once
 the recorded holder and its group have exited, the existing runtime scan checks for other

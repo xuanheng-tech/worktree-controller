@@ -205,7 +205,7 @@ def test_held_worktrees_follow_the_real_writer_lease() -> None:
         )
 
 
-def test_canonical_cwd_protects_host_tool_dirs_and_hides_rclone(tmp_path: Path) -> None:
+def test_canonical_cwd_protects_host_tool_dirs_and_keeps_rclone_visible(tmp_path: Path) -> None:
     home = tmp_path / "home"
     for name in ("bin", ".local/bin", ".config/rclone"):
         (home / name).mkdir(parents=True)
@@ -217,7 +217,7 @@ def test_canonical_cwd_protects_host_tool_dirs_and_hides_rclone(tmp_path: Path) 
     assert ["--ro-bind", str(home / "bin"), str(home / "bin")] == inside[
         inside.index(str(home / "bin")) - 1 : inside.index(str(home / "bin")) + 2
     ]
-    assert ["--tmpfs", str(home / ".config/rclone")] == inside[-2:]
+    assert str(home / ".config/rclone") not in inside
     assert str(home / "bin") not in outside
 
 
