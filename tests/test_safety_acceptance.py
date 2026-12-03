@@ -16,7 +16,7 @@ from tests.test_scope_attribution import _preserve as preserve
 from tests.test_scope_attribution import _task as new_task
 from tests.test_shadow import GitRepository, git
 from tests.test_writer_lease import POLICY_V6
-from worktree_controller import lifecycle
+from worktree_controller import lifecycle, resource_admission
 from worktree_controller.controller import status
 from worktree_controller.lifecycle import acquire, handoff, park, release, resume
 from worktree_controller.models import ControllerError
@@ -24,7 +24,9 @@ from worktree_controller.reconciler import reconcile_writers
 from worktree_controller.writer_lease import acquire_writer_lease
 
 
-def test_six_concurrent_writers_three_waves():
+def test_six_concurrent_writers_three_waves(monkeypatch):
+    # All 18 allocations and the final plan must fit even with no clock refill.
+    monkeypatch.setattr(resource_admission, "CREATION_BURST", 3 * 6 + 1)
     policy = (
         POLICY_V6.replace("normal_limit = 5", "normal_limit = 8")
         .replace("hard_limit = 9", "hard_limit = 16")

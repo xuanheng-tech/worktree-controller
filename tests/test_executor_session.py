@@ -69,6 +69,7 @@ def invoke(
             "--",
             *command,
         ],
+        cwd=home.parent,
         env={
             "HOME": str(home),
             "PATH": "/usr/bin:/bin",

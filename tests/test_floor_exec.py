@@ -116,7 +116,10 @@ def test_floor_blocks_unheld_governed_writes_and_keeps_reads(tmp_path: Path, mon
         hook.chmod(0o755)
         refused = floor_exec._release_tag("git tag -a v1.0.1 -m next", repository.repo, repositories)
         assert refused and floor_exec._create_release_tag(refused, canonical_floor) != 0
-        assert hook_log.read_text().splitlines() == ["prepared", "aborted"]
+        # Newer Git also notifies the hook before locking refs.
+        assert hook_log.read_text().splitlines() in (
+            ["prepared", "aborted"], ["preparing", "prepared", "aborted"],
+        )
         assert git(repository.repo, "tag", "-l", "v1.0.1") == ""
 
         read = _run_floor(
