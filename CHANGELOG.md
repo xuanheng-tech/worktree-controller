@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.41.7
+
+- Fail closed with `GIT_ERROR` if `.git/packed-refs` is a symlink or unreadable when preparing managed writer branch isolation, instead of silently dropping packed branch protections.
+- Simplify redundant defensive exception handlers and dead `ControllerError.message` fallback across session closeout, writer lease inspection, retention convergence, and session-bind rollback.
+
 ## 1.41.6
 
 - Group protected branch refs and reflogs into read-only directory mounts when
