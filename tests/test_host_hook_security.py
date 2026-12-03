@@ -140,6 +140,8 @@ def _invoke_hook(
 ) -> subprocess.CompletedProcess[str]:
     entry = tmp_path / entry_name
     if not entry.exists():
+        marker = ROOT / "src/worktree_controller/governance_marker.py"
+        (entry.parent / "wc_governance_marker.py").write_bytes(marker.read_bytes())
         entry.write_bytes(CONSUMER_SCRIPT.read_bytes())
         entry.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CONTROLLER_WRITER_")}

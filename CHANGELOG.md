@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Identify governed repositories by their policy or repository metadata across the shell floor,
+  writer sessions and consumer hooks. A status query leaves ordinary Git worktrees writable.
+
 ## 1.41.7
 
 - Fail closed with `GIT_ERROR` if `.git/packed-refs` is a symlink or unreadable when preparing managed writer branch isolation, instead of silently dropping packed branch protections.

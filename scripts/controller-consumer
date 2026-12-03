@@ -6,6 +6,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shlex
 import shutil
 import stat
@@ -14,6 +15,16 @@ import sys
 import tomllib
 import uuid
 from pathlib import Path
+
+# The source adapter loads the package file. Installed shims run under system Python
+# and load the same bytes from their own bin directory.
+adapter = Path(__file__).resolve()
+marker_module = (
+    adapter.parents[1] / "src/worktree_controller/governance_marker.py"
+    if adapter.name == "controller-consumer"
+    else adapter.with_name("wc_governance_marker.py")
+)
+has_governance_marker = runpy.run_path(str(marker_module))["has_governance_marker"]
 
 
 def controller_arguments(arguments):
@@ -181,11 +192,9 @@ def _scan_ancestors_for_governance(candidate):
         except OSError:
             return "uncertain", None, True
         if os.path.isdir(git_entry) and not os.path.islink(git_entry):
-            if _present(parent / ".agents" / "worktree-policy.toml") or os.path.isdir(
-                git_entry / "worktree-controller"
-            ):
+            if has_governance_marker(parent, git_entry):
                 return "canonical", parent, _canonical_protected(parent)
-            return "outside", None, False
+            continue
         if os.path.isfile(git_entry) and not os.path.islink(git_entry):
             try:
                 with git_entry.open("rb") as handle:
@@ -206,11 +215,9 @@ def _scan_ancestors_for_governance(candidate):
                 if not rel or len(rel) > _GITDIR_LIMIT:
                     return "uncertain", None, True
                 common = (admin / rel).resolve(strict=False)
-            if _present(parent / ".agents" / "worktree-policy.toml") or os.path.isdir(
-                common / "worktree-controller"
-            ):
+            if has_governance_marker(parent, common):
                 return "linked", parent, False
-            return "outside", None, False
+            continue
         if st:
             return "uncertain", None, True
     return "outside", None, False

@@ -173,13 +173,20 @@ def test_failed_acquire_without_policy_does_not_mark_an_ordinary_repository():
         }
 
 
-def test_existing_lock_without_identity_remains_fail_closed():
-    with GitRepository(linked=0, policy=False) as repo:
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [
+        (False, ("NOT_APPLICABLE", "OUTSIDE_CONTROLLER_GOVERNANCE")),
+        (True, ("REFUSED", "INVALID_METADATA")),
+    ],
+)
+def test_existing_lock_without_identity_follows_repository_policy(policy, expected):
+    with GitRepository(linked=0, policy=policy, policy_text=POLICY_V6) as repo:
         lock = repo.repo / ".git/worktree-controller/v1/repo.lock"
         lock.parent.mkdir(parents=True)
         lock.touch()
         decision = writer_session.admission(repo.repo, client_id="manual", selector=str(os.getpid()))
-        assert (decision["admission"], decision["code"]) == ("REFUSED", "INVALID_METADATA")
+        assert (decision["admission"], decision["code"]) == expected
         assert lock.exists()
 
 

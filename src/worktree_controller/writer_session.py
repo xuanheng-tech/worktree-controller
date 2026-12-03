@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .git_backend import inventory, resolve_repository
+from .governance_marker import entry_present, has_governance_marker
 from .models import ControllerError, MetadataRecord, WriterHolder
 from .policy import load_policy
 from .store import MetadataStore
@@ -364,18 +365,8 @@ def _held_checkout(
     return record.allocation_id
 
 
-def _present(path: Path) -> bool:
-    try:
-        path.lstat()
-    except (FileNotFoundError, NotADirectoryError):
-        return False
-    return True
-
-
 def _governance_marker(root: Path, common: Path | None = None) -> bool:
-    if _present(root / ".agents/worktree-policy.toml") or _present(
-        (common or root / ".git") / "worktree-controller"
-    ):
+    if has_governance_marker(root, common or root / ".git"):
         return True
     marker = root / ".git"
     if common is None and marker.is_file():
@@ -387,11 +378,11 @@ def _governance_marker(root: Path, common: Path | None = None) -> bool:
         if len(pointer) <= 4096 and pointer.startswith("gitdir: "):
             admin = root / pointer.removeprefix("gitdir: ")
             link = admin / "commondir"
-            if _present(link):
+            if entry_present(link):
                 with link.open("rb") as stream:
                     relative = os.fsdecode(stream.read(4097)).strip()
                 if relative and len(relative) <= 4096:
-                    return _present(admin / relative / "worktree-controller")
+                    return has_governance_marker(root, (admin / relative).resolve())
     return False
 
 
@@ -407,8 +398,8 @@ def _governed_target_with_state(
     broken_roots = []
     for parent in (resolved, *resolved.parents):
         explicit = _governance_marker(parent)
-        marker = _present(parent / ".git") or (
-            _present(parent / "HEAD") and _present(parent / "objects")
+        marker = entry_present(parent / ".git") or (
+            entry_present(parent / "HEAD") and entry_present(parent / "objects")
         )
         if not explicit and not marker:
             continue

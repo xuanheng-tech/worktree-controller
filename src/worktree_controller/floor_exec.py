@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .git_backend import git_environment
+from .governance_marker import has_governance_marker
 from .models import ControllerError, WriterHolder
 from .store import MetadataStore
 from .writer_lease import resolve_holder, same_holder
@@ -113,7 +114,7 @@ def discover(roots: tuple[Path, ...]) -> list[GovernedRepository]:
             common = child / ".git"
             if not (os.path.isdir(common) and not os.path.islink(common)):
                 continue
-            if not os.path.isdir(common / "worktree-controller"):
+            if not has_governance_marker(child, common):
                 continue
             repository = GovernedRepository(
                 canonical=child.resolve(),

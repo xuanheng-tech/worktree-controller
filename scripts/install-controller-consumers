@@ -38,6 +38,7 @@ OWNED_MARKERS = (
     "Worktree Controller consumer adapter",
     "Agent Workspace Controller consumer adapter",
     "Worktree Controller self-update",
+    "Worktree Controller governance marker",
 )
 CONSUMER_TARGETS = (
     ".local/bin/codex-worktree",
@@ -125,7 +126,10 @@ def _is_owned_target(target: Path) -> bool:
 def _managed_files(home: Path, source: Path, self_update_source: Path) -> list[tuple[Path, bytes]]:
     """Every installed file with the exact bytes it must hold."""
     consumer = source.read_bytes()
-    files = [(home / relative, consumer) for relative in CONSUMER_TARGETS]
+    marker = SOURCE_PATH.parents[1] / "src/worktree_controller/governance_marker.py"
+    marker_bytes = marker.read_bytes()
+    files = [(home / directory / "wc_governance_marker.py", marker_bytes) for directory in ("bin", ".local/bin")]
+    files.extend((home / relative, consumer) for relative in CONSUMER_TARGETS)
     files.append((home / SELF_UPDATE_TARGET, self_update_source.read_bytes()))
     return files
 

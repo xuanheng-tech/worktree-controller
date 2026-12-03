@@ -726,8 +726,8 @@ def test_installer_installs_upgrades_legacy_marker_and_checks_cleanly(
         encoding="utf-8",
     )
 
-    # Every consumer entry point plus the controller-self-update entry.
-    expected_count = len(installer["CONSUMER_TARGETS"]) + 1
+    # Every consumer, the self-update entry and the marker module in both shim directories.
+    expected_count = len(installer["CONSUMER_TARGETS"]) + 3
     floor_config = tmp_path / installer["FLOOR_CONFIG"]
     roots = (tmp_path / "projects",)
     dry = installer["install_consumers"](
@@ -752,6 +752,9 @@ def test_installer_installs_upgrades_legacy_marker_and_checks_cleanly(
         path = tmp_path / relative
         assert path.read_bytes() == source.read_bytes()
         assert os.access(path, os.X_OK)
+    for directory in ("bin", ".local/bin"):
+        marker = tmp_path / directory / "wc_governance_marker.py"
+        assert marker.read_bytes() == (ROOT / "src/worktree_controller/governance_marker.py").read_bytes()
     self_update = tmp_path / installer["SELF_UPDATE_TARGET"]
     assert self_update.read_bytes() == (ROOT / "scripts/controller-self-update").read_bytes()
     assert os.access(self_update, os.X_OK)

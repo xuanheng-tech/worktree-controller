@@ -33,6 +33,8 @@ CONFIG = HOME / ".config/worktree-controller/rollout.toml"
 ACTIVE = HOME / ".local/share/worktree-controller/active"
 STATE = HOME / ".local/state/worktree-controller-rollout"
 HOOK_TARGETS = (
+    "bin/wc_governance_marker.py",
+    ".local/bin/wc_governance_marker.py",
     ".local/bin/codex-worktree",
     ".local/bin/codex-worktree-session-end",
     "bin/codex-worktree-writer-lease",

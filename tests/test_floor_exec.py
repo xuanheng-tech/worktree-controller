@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -20,7 +21,8 @@ from tests.test_host_hook_security import (
 )
 from tests.test_retention_convergence import POLICY_V8
 from tests.test_shadow import GitRepository, git
-from worktree_controller import floor_exec
+from worktree_controller import floor_exec, writer_session
+from worktree_controller.controller import status
 from worktree_controller.models import ControllerError
 from worktree_controller.writer_lease import acquire_writer_lease, resolve_holder
 
@@ -68,6 +70,69 @@ def test_discover_lists_governed_canonical_and_linked_worktrees() -> None:
         assert [r.canonical for r in found] == [repository.repo.resolve()]
         assert found[0].protected is True
         assert linked.resolve() in found[0].linked
+
+
+@pytest.fixture(params=["lock", "policy", "metadata"])
+def marker_repository(request):
+    with GitRepository(policy=False) as repository:
+        root = repository.repo
+        policy = root / ".agents/worktree-policy.toml"
+        metadata = root / ".git/worktree-controller/v1/repo.json"
+        if request.param == "lock":
+            metadata.parent.mkdir(parents=True)
+            metadata.with_name("repo.lock").touch(mode=0o600)
+            assert status(root)["repository"]["policy_present"] is False
+            assert not metadata.exists()
+        else:
+            policy.parent.mkdir()
+            policy.write_text(POLICY_V8)
+            if request.param == "metadata":
+                adopt_canonical(repository)
+                policy.unlink()
+                assert metadata.is_file()
+            else:
+                assert not metadata.parent.exists()
+        yield repository, request.param != "lock"
+
+
+def test_governance_markers_across_checkouts(marker_repository) -> None:
+    repository, governed = marker_repository
+    root = repository.repo
+    linked = repository.linked[0]
+    inspect_root = runpy.run_path(str(ROOT / "scripts/controller-consumer"))["inspect_governed_root"]
+    found = floor_exec.discover((repository.root,))
+    assert [r.canonical for r in found] == ([root] if governed else [])
+    for checkout, kind in ((root, "canonical"), (linked, "linked")):
+        # Check the commondir hint independently of successful Git discovery.
+        assert writer_session._governance_marker(checkout) is governed
+        assert writer_session.governed_target(checkout, load_metadata=False) == (
+            (root, checkout) if governed else None
+        )
+        expected_kind = kind if governed else "outside"
+        assert inspect_root(checkout)[0] == expected_kind
+        # A dependency repository with only a query lock still belongs to the enclosing floor.
+        child = checkout / "dependency"
+        git(checkout, "init", str(child))
+        lock = child / ".git/worktree-controller/v1/repo.lock"
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        assert inspect_root(child)[0] == expected_kind
+
+
+@needs_bwrap
+def test_floor_write_access_by_governance_marker(marker_repository, tmp_path: Path) -> None:
+    repository, governed = marker_repository
+    root = repository.repo
+    prefix = _floor_prefix(repository, set(), root, tmp_path)
+    probe = _run_floor(prefix, "LC_ALL=C git worktree add -b probe ../probe HEAD", root)
+    if governed:
+        assert probe.returncode != 0 and "Read-only file system" in probe.stderr
+        for checkout in (root, *repository.linked):
+            write = _run_floor(prefix, f"LC_ALL=C touch {shlex.quote(str(checkout / 'probe'))}", root)
+            assert write.returncode != 0 and "Read-only file system" in write.stderr
+    else:
+        assert probe.returncode == 0, probe.stderr
+        assert (root.parent / "probe/.git").is_file()
 
 
 @needs_bwrap

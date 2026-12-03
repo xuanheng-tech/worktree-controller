@@ -94,12 +94,15 @@ Finalizer handoff.
 For client developers, the [AI client integration guide](https://github.com/xuanheng-tech/worktree-controller/blob/main/docs/client-integration.md) describes the
 public identity and closeout contract, with an offline example that continues the same unfinished
 task from two independent client processes while preserving its files and checkpoint.
-Thin CLI and Claude Code hook shims are bundled in `scripts/controller-consumer` and installed or
-verified via `scripts/install-controller-consumers` (`--dry-run` / `--check`).
+`scripts/install-controller-consumers` installs the CLI and hook shims from
+`scripts/controller-consumer` alongside their shared governance marker module. Use `--dry-run` to
+preview an installation or `--check` to verify it.
 
 ## Use WC in a real project
 
-A governed repository tracks `.agents/worktree-policy.toml` and registers its checkouts with WC.
+WC recognizes a repository by its `.agents/worktree-policy.toml` or the Controller's
+`worktree-controller/v1/repo.json` in the Git common directory. An ordinary repository with only a
+Controller lock file stays writable.
 Start with read-only `status` and `doctor`; adopt existing checkouts explicitly rather than
 assuming that a clean directory is unowned. Follow the
 [operations guide](https://github.com/xuanheng-tech/worktree-controller/blob/main/docs/operations.md)
