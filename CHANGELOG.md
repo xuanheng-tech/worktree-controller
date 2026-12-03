@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.41.6
+
+- Group protected branch refs and reflogs into read-only directory mounts when
+  launching managed writers. Packed branches remain protected from loose overrides.
+
 ## 1.41.5
 
 - Stop hiding `~/.config/rclone` from commands that start in a protected canonical checkout.

@@ -804,7 +804,7 @@ def _parse_packed_head_refs(common_dir: Path) -> dict[str, str]:
             oid, refname = parts
             if refname.startswith("refs/heads/") and _OID_RE.match(oid):
                 branch = refname.removeprefix("refs/heads/")
-                if branch:
+                if _validate_branch_name(branch) == branch:
                     refs[branch] = oid
     except OSError:
         return refs
@@ -863,14 +863,37 @@ def _resolve_worktree_branch(
     return None
 
 
+def _read_only_ref_tree(host: Path, replica: Path, directories: set[Path]) -> Path:
+    """Reuse the host tree when the writable mountpoint exists and links stay excluded."""
+    # The common Git directory is read-only in the child. A symlink in a bind
+    # source could point outside that mount. Preserve the original link filtering.
+    if all((host / relative).is_dir() for relative in directories) and all(
+        not any((Path(base) / name).is_symlink() for name in dirs)
+        and all(not (Path(base) / name).is_symlink() and (Path(base) / name).is_file()
+                for name in files)
+        for base, dirs, files in os.walk(host)
+    ):
+        return host
+
+    for base, _, files in os.walk(host):
+        directory = replica / Path(base).relative_to(host)
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            source = Path(base) / name
+            if not source.is_symlink() and source.is_file():
+                shutil.copyfile(source, directory / name)
+    # Git may have pruned this entire namespace while packing the allowed ref.
+    for relative in directories:
+        (replica / relative).mkdir(parents=True, exist_ok=True)
+    return replica
+
+
 class _RefIsolationStage:
     """Kernel-enforced per-branch ref isolation for ``common_dir/refs/heads``.
 
-    Mounts a private staging directory at ``common_dir/refs/heads`` (and
-    ``common_dir/logs/refs/heads``), overlays every other branch ref (both loose
-    and packed) as kernel read-only bind mounts (``--ro-bind`` -> EROFS on direct
-    writes, EBUSY on Git lock-rename/unlink), and syncs ONLY ``allowed_branch``
-    back to the host repository after validating it is a real commit OID.
+    The ref and reflog trees are read-only except for the directory
+    where Git locks and renames the allowed branch. Siblings in that directory
+    are read-only mounts. Only the allowed branch and its reflog sync to host.
 
     ``packed-refs``, ``refs/tags/*``, ``config``, ``hooks``, ``HEAD``, and sibling
     worktree gitdirs remain strictly kernel read-only.
@@ -882,10 +905,8 @@ class _RefIsolationStage:
         self._tmpdir = tempfile.TemporaryDirectory(prefix="wc-ref-stage-")
         self._root = Path(self._tmpdir.name)
         self.stage_heads = self._root / "refs_heads"
-        self.stage_ro_refs = self._root / "ro_refs"
         self.stage_logs_heads = self._root / "logs_refs_heads"
         self.stage_heads.mkdir()
-        self.stage_ro_refs.mkdir()
         self.stage_logs_heads.mkdir()
 
         self.mounts: list[tuple[str, Path, Path]] = []
@@ -898,79 +919,68 @@ class _RefIsolationStage:
         self._prepare_mounts()
 
     def _prepare_mounts(self) -> None:
-        host_heads = self.common_dir / "refs" / "heads"
-        if host_heads.is_dir() and not host_heads.is_symlink():
-            self.mounts.append(("--bind", self.stage_heads, host_heads))
-            loose_refs: dict[str, Path] = {}
-            for dirpath, _dirnames, filenames in os.walk(host_heads):
-                base = Path(dirpath)
-                for fname in filenames:
-                    full = base / fname
-                    if full.is_symlink() or not full.is_file():
-                        continue
-                    rel = full.relative_to(host_heads).as_posix()
-                    loose_refs[rel] = full
-            packed_refs = _parse_packed_head_refs(self.common_dir)
+        heads = self.common_dir / "refs" / "heads"
+        logs = self.common_dir / "logs" / "refs" / "heads"
+        packed = _parse_packed_head_refs(self.common_dir)
+        allowed = Path(self.allowed_branch) if self.allowed_branch else None
+        parent = allowed.parent if allowed else Path(".")
+        # Missing siblings still need mountpoints in the writable directory.
+        # A packed descendant reserves its entire first subdirectory.
+        directories = {parent}
+        siblings: dict[str, bool] = {}
+        for branch in packed:
+            relative = Path(branch)
+            directories.add(relative.parent)
+            if relative != allowed and relative.is_relative_to(parent):
+                parts = relative.relative_to(parent).parts
+                if parts:
+                    siblings[parts[0]] = len(parts) > 1
 
-            if self.allowed_branch is not None:
-                staged_allowed = self.stage_heads / self.allowed_branch
-                staged_allowed.parent.mkdir(parents=True, exist_ok=True)
-                if self.allowed_branch in loose_refs:
-                    content = loose_refs[self.allowed_branch].read_bytes()
-                    staged_allowed.write_bytes(content)
-                    raw = content.decode("utf-8", errors="replace").strip()
-                    if _OID_RE.match(raw):
-                        self._last_synced_oid = raw
-                elif self.allowed_branch in packed_refs:
-                    oid = packed_refs[self.allowed_branch]
-                    staged_allowed.write_text(f"{oid}\n", encoding="utf-8")
-                    self._last_synced_oid = oid
+        for host, stage in ((heads, self.stage_heads), (logs, self.stage_logs_heads)):
+            if not host.is_dir() or host.is_symlink():
+                continue
+            source = _read_only_ref_tree(host, self._root / ("ro_" + stage.name), directories)
+            if allowed is None or parent != Path("."):
+                self.mounts.append(("--ro-bind", source, host))
+            if allowed is None:
+                continue
 
-            other_branches = sorted((set(loose_refs) | set(packed_refs)) - ({self.allowed_branch} if self.allowed_branch else set()))
-            for branch in other_branches:
-                placeholder = self.stage_heads / branch
-                try:
-                    placeholder.parent.mkdir(parents=True, exist_ok=True)
-                    placeholder.touch(exist_ok=True)
-                except OSError:
-                    continue
-                if branch in loose_refs:
-                    src = loose_refs[branch]
+            writable = stage / parent
+            writable.mkdir(parents=True, exist_ok=True)
+            self.mounts.append(("--bind", writable, host / parent))
+            entries = {entry.name: entry for entry in (source / parent).iterdir()}
+            current = entries.pop(allowed.name, None)
+            staged = stage / allowed
+            if current is not None:
+                shutil.copyfile(current, staged)
+            elif host == heads and str(allowed) in packed:
+                staged.write_text(packed[str(allowed)] + "\n", encoding="ascii")
+            if staged.is_file():
+                if host == heads:
+                    oid = staged.read_bytes().decode("ascii", errors="replace").strip()
+                    if _OID_RE.fullmatch(oid):
+                        self._last_synced_oid = oid
                 else:
-                    ro_copy = self.stage_ro_refs / branch
-                    ro_copy.parent.mkdir(parents=True, exist_ok=True)
-                    ro_copy.write_text(f"{packed_refs[branch]}\n", encoding="utf-8")
-                    ro_copy.chmod(0o444)
-                    src = ro_copy
-                self.mounts.append(("--ro-bind", src, host_heads / branch))
+                    self._synced_log_size = staged.stat().st_size
 
-        host_logs_heads = self.common_dir / "logs" / "refs" / "heads"
-        if host_logs_heads.is_dir() and not host_logs_heads.is_symlink():
-            self.mounts.append(("--bind", self.stage_logs_heads, host_logs_heads))
-            loose_logs: dict[str, Path] = {}
-            for dirpath, _dirnames, filenames in os.walk(host_logs_heads):
-                base = Path(dirpath)
-                for fname in filenames:
-                    full = base / fname
-                    if full.is_symlink() or not full.is_file():
-                        continue
-                    rel = full.relative_to(host_logs_heads).as_posix()
-                    loose_logs[rel] = full
-            if self.allowed_branch is not None:
-                staged_log = self.stage_logs_heads / self.allowed_branch
-                staged_log.parent.mkdir(parents=True, exist_ok=True)
-                if self.allowed_branch in loose_logs:
-                    data = loose_logs[self.allowed_branch].read_bytes()
-                    staged_log.write_bytes(data)
-                    self._synced_log_size = len(data)
-            for branch in sorted(set(loose_logs) - ({self.allowed_branch} if self.allowed_branch else set())):
-                placeholder = self.stage_logs_heads / branch
-                try:
-                    placeholder.parent.mkdir(parents=True, exist_ok=True)
-                    placeholder.touch(exist_ok=True)
-                except OSError:
-                    continue
-                self.mounts.append(("--ro-bind", loose_logs[branch], host_logs_heads / branch))
+            # Process heads first so a loose branch with no reflog also gets a
+            # protected log mountpoint. Existing log-only entries are kept.
+            siblings.update((name, entry.is_dir()) for name, entry in entries.items())
+            for name, is_directory in sorted(siblings.items()):
+                placeholder = writable / name
+                if is_directory:
+                    placeholder.mkdir()
+                elif host == heads and name not in entries:
+                    placeholder.write_text(packed[str(parent / name)] + "\n", encoding="ascii")
+                else:
+                    placeholder.touch()
+                self.mounts.append(("--ro-bind", entries.get(name, placeholder), host / parent / name))
+
+        # The default profile retains the host /tmp. Hide the source paths so
+        # protected replicas can only be accessed through their read-only views.
+        hidden = self._root / "empty"
+        hidden.mkdir()
+        self.mounts.append(("--ro-bind", hidden, self._root))
 
     def sync_to_host(self) -> None:
         if self.allowed_branch is None:

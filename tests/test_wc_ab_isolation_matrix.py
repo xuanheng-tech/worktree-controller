@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -427,3 +428,98 @@ def test_wc_a_scoped_file_contract_preserved(tmp_path: Path) -> None:
             pytest.skip("host policy denies user namespaces for scoped-file")
         assert res.returncode == 0, res.stdout + res.stderr
         assert (wt / "allowed.txt").read_text(encoding="utf-8") == "after\n"
+
+
+@pytest.mark.parametrize("count", [50, 5000])
+def test_ref_mount_argv_groups_loose_and_packed_namespaces(tmp_path, count, monkeypatch):
+    heads = tmp_path / "refs/heads"
+    logs = tmp_path / "logs/refs/heads"
+    lines = []
+    oid = "1" * 40
+    for i in range(count):
+        name = f"tasks/week/group-{i % 5}/item-{i}"
+        if i % 2:
+            lines.append(f"{oid} refs/heads/{name}\n")
+        else:
+            for base in (heads, logs):
+                target = base / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(oid + "\n")
+    (tmp_path / "packed-refs").write_text("".join(sorted(lines)))
+    stage = writer_session._RefIsolationStage(tmp_path, allowed_branch="tasks/week/current")
+    try:
+        # Two tree roots, two writable parents and five siblings in each tree.
+        # The remaining fixed mount hides the staging source in the child.
+        assert 3 * len(stage.mounts) <= 45
+        monkeypatch.setattr(writer_session.shutil, "which", lambda _: "/usr/bin/bwrap")
+        monkeypatch.setattr(writer_session, "_bwrap_available", lambda _: True)
+        argv = writer_session._worktree_mount_isolation_command(
+            ["true"], worktree_path=tmp_path / "linked", ref_stage=stage,
+            repo_inventory=SimpleNamespace(canonical_path=tmp_path, common_dir=tmp_path,
+                                           worktrees=[]),
+        )
+        assert len(argv) < 64
+    finally:
+        stage.close()
+
+
+def test_packed_namespace_and_reflog_are_read_only_in_bwrap(tmp_path):
+    if shutil.which("bwrap") is None:
+        pytest.skip("bwrap not installed")
+    with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
+        repo = repository.repo
+        adopt_canonical(repository)
+        wt, _ = acquire_one(repository, task="writable", authority="writable")
+        protected = ("feature/packed-only", "feature/archive/packed", "archive/packed")
+        for name in protected:
+            git(repo, "branch", name)
+        git(repo, "pack-refs", "--all")
+        common = inventory(repo).common_dir
+        heads = common / "refs/heads"
+        logs = common / "logs/refs/heads"
+        # No loose ref or log directory remains for this packed namespace.
+        (logs / protected[1]).unlink()
+        (logs / "feature/archive").rmdir()
+        git(repo, "branch", "feature/loose")
+        protected += ("feature/loose",)
+        before = {
+            (base, name): (base / name).read_bytes() if (base / name).exists() else None
+            for base in (heads, logs) for name in protected
+        }
+        packed_before = (common / "packed-refs").read_bytes()
+        oid = git(wt, "rev-parse", "HEAD")
+        check = """
+import errno
+import subprocess
+import sys
+from pathlib import Path
+
+heads, logs = map(Path, sys.argv[1:3])
+for name in sys.argv[3:]:
+    for base in (heads, logs):
+        path = base / name
+        try:
+            with path.open("ab") as stream:
+                stream.write(b"unexpected")
+        except OSError as exc:
+            assert exc.errno == errno.EROFS, (path, exc)
+        else:
+            raise AssertionError(path)
+    assert subprocess.run(["git", "update-ref", "refs/heads/" + name, "HEAD"]).returncode
+"""
+        # Use a distinct commit so Git must update each protected reference.
+        result = _run_ws(
+            ["--path", str(wt), "--client-id", "agy", "--session-id", "packed-ns",
+             "--run-id", "refs", "--", sys.executable, "-c",
+             "import subprocess\nsubprocess.run(['git', 'commit', '--allow-empty', '-m', "
+             "'allowed update'], check=True)\n" + check,
+             str(heads), str(logs), *protected],
+            cwd=tmp_path, xdg_state_home=tmp_path / "state",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert git(repo, "rev-parse", "refs/heads/feature/writable") != oid
+        assert b"allowed update" in (logs / "feature/writable").read_bytes()
+        for (base, name), original in before.items():
+            path = base / name
+            assert (path.read_bytes() if path.exists() else None) == original
+        assert (common / "packed-refs").read_bytes() == packed_before

@@ -21,6 +21,13 @@ The consumer verifies installed governance executables against the host tool dir
 Commands starting in a protected canonical checkout see those directories and the Controller
 configuration as read-only. This protects the tools and configuration used by the next call.
 
+A managed writer sees read-only branch refs and reflogs. Git
+needs a writable parent directory to update the checked-out branch by lock and
+rename. Only that directory is staged writable, with one read-only mount for each
+of its other immediate entries. Branches deeper in those entries or elsewhere
+in the repository add no mount arguments. Only the checked-out branch and its
+reflog are synchronized back to the repository.
+
 Use the installed rclone client for Drive access. Check access from the intended checkout
 with `rclone lsjson --max-depth 1 REMOTE:PATH`. A listing and a shell pipeline both run
 under that checkout's write floor. In Bash, enable `pipefail` when checking a piped listing

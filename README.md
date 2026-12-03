@@ -43,7 +43,7 @@ using optional WebSocket-backed native session recovery (`websockets>=15,<16`).
 On Ubuntu, if creating the environment reports that `ensurepip` is unavailable, install the
 distribution's `python3.12-venv` package first (for example, `sudo apt install python3.12-venv`).
 
-The current source version is **1.41.5**, with CLI contract **64** and storage layout **5**.
+The current source version is **1.41.6**, with CLI contract **64** and storage layout **5**.
 Use `capabilities --json` to inspect the contracts advertised by your installed version.
 
 ## Try it in a disposable repository
