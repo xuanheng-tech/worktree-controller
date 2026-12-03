@@ -2,30 +2,49 @@
 
 Worktree Controller (WC) helps people and AI agents share a Git repository without losing track of
 who owns each working directory, what it may change, and whether it is safe to close.
-It checks repository policy before allocating a worktree, grants writing authority to a live
-process, and records handoff, integration, recovery and release evidence. Git remains the source
-of truth for files, branches, commits and registered worktrees.
 
-**Current release: 1.36.0 · Linux · Python 3.12–3.14 · Apache-2.0**
+- Check repository policy and resource budgets before opening a task worktree.
+- Bind each writer lease to a live process. Client hooks can check the lease before a write.
+- Record who handed off a change, which commit passed integration and when a checkout can be released.
+- If a task stops midway, inspect its recorded state with `recovery-guide` to find the next permitted action.
+
+The core uses the Python standard library. Git tracks files, branches, commits and registered worktrees.
+
+## Quick look
+
+In the [disposable example](#try-it-in-a-disposable-repository), two requests try to write to the
+same checkout. The lease holder passes and a different owner is refused. These consecutive lines
+come from a run with the PyPI release used below:
+
+```text
+plan: CREATE_ALLOWED
+acquire: ACQUIRED
+writer-lease-acquire: WRITER_LEASE_ACQUIRED
+write-guard: WRITE_ALLOWED
+write-guard: BLOCK_OWNER_MISMATCH
+```
 
 ## Install
 
-Use a virtual environment in a new directory:
+To run the example with its matching [PyPI release](https://pypi.org/project/worktree-controller/),
+create a virtual environment in a new directory:
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install worktree-controller==1.36.0
+python -m pip install worktree-controller==1.36.5
 worktree-controller --version
 worktree-controller capabilities --json
 ```
 
 WC requires Git and readable Linux `/proc` on Python 3.12–3.14. Core commands have zero required
-third-party runtime dependencies; install `worktree-controller[native-session]==1.36.0` only when
+third-party runtime dependencies; install `worktree-controller[native-session]==1.36.5` only when
 using optional WebSocket-backed native session recovery (`websockets>=15,<16`).
 On Ubuntu, if creating the environment reports that `ensurepip` is unavailable, install the
 distribution's `python3.12-venv` package first (for example, `sudo apt install python3.12-venv`).
-Software version 1.36.0 uses CLI contract **62** and storage layout **5**.
+
+The current source version is **1.41.5**, with CLI contract **64** and storage layout **5**.
+Use `capabilities --json` to inspect the contracts advertised by your installed version.
 
 ## Try it in a disposable repository
 
@@ -34,7 +53,7 @@ With the environment above active:
 ```bash
 git clone https://github.com/xuanheng-tech/worktree-controller.git wc
 cd wc
-git checkout v1.36.0
+git checkout v1.36.5
 python examples/quickstart.py --workspace "$HOME/wc-first-run"
 ```
 
@@ -55,12 +74,24 @@ That complete example additionally uses public Git Finalizer and Snapshot Runner
 
 ## Everyday tasks
 
-Use `worktree-controller task list` to see live checkout tasks and `task show --task-key <task>`
-for the recorded owner and next formal step. The [everyday task guide](docs/daily-workflow.md)
-covers simpler start, original-task checkpoint/resume, guarded no-change release and exact
-Finalizer handoff. These CLI 61 entrypoints retain the existing ownership, lease and policy checks.
+| Task | Command | What it tells you or does |
+| --- | --- | --- |
+| Inspect a repository | `status`, `doctor` | List registered checkouts and diagnose drift or blockers. |
+| Start a task | `plan`, `acquire` | Check admission, then create or reuse a checkout for the declared scope. |
+| Run a writer | `worktree-session` | Bind a lease to a client session for the duration of a command. |
+| Hand off a change | `handoff` | Record the reviewed commit and its delivery evidence for the next owner. |
+| Integrate a handoff | `integration-enqueue`, `integration-claim`, `integration-validate` | Queue the change, prepare a candidate and bind its validation evidence. |
+| Close or recover | `release`, `recovery-guide` | Check whether a checkout can be removed or find the next step for a blocked task. |
 
-For client developers, the [AI client integration guide](docs/client-integration.md) describes the
+Run the subcommands with `worktree-controller`. The separate `worktree-session` and
+`worktree-session-end` executables handle writer commands and session closeout.
+
+Use `worktree-controller task list` to see live checkout tasks and `task show --task-key <task>`
+for the recorded owner and next formal step. The [everyday task guide](https://github.com/xuanheng-tech/worktree-controller/blob/main/docs/daily-workflow.md)
+covers simpler start, original-task checkpoint/resume, guarded no-change release and exact
+Finalizer handoff.
+
+For client developers, the [AI client integration guide](https://github.com/xuanheng-tech/worktree-controller/blob/main/docs/client-integration.md) describes the
 public identity and closeout contract, with an offline example that continues the same unfinished
 task from two independent client processes while preserving its files and checkpoint.
 Thin CLI and Claude Code hook shims are bundled in `scripts/controller-consumer` and installed or
@@ -72,7 +103,8 @@ A governed repository tracks `.agents/worktree-policy.toml` and registers its ch
 Start with read-only `status` and `doctor`; adopt existing checkouts explicitly rather than
 assuming that a clean directory is unowned. Follow the
 [operations guide](https://github.com/xuanheng-tech/worktree-controller/blob/main/docs/operations.md)
-for task admission, writer identity, handoff, integration and safe release.
+for task admission, writer identity, handoff, integration and safe release. It also covers
+[cleanup after publication or no-change completion](https://github.com/xuanheng-tech/worktree-controller/blob/main/docs/operations.md#cleanup-after-publication-or-no-change-completion).
 
 WC manages checkout authority and lifecycle. It does not implement your task, commit changes or
 publish a branch. Real handoff and integration flows use separate delivery evidence from
@@ -99,14 +131,6 @@ a successful process exit alone does not prove that all worktrees are settled.
 - [Report a bug](https://github.com/xuanheng-tech/worktree-controller/issues) · [Contribute](https://github.com/xuanheng-tech/worktree-controller/blob/main/CONTRIBUTING.md)
 - [Report a security issue](https://github.com/xuanheng-tech/worktree-controller/blob/main/SECURITY.md)
 
-Licensed under the [Apache License 2.0](https://github.com/xuanheng-tech/worktree-controller/blob/main/LICENSE).
+## License
 
-With `terminal_preserved_cleanup_version` 1, published integrations and completed
-no-change feature/audit tasks may use the existing preservation and `resource-clean --typed`
-flow. Require one exact remote-verified, lease-cleared publication or one verified original
-no-change completion. Every removed tree needs immutable preservation coverage.
-Plans pin the current verified proof baseline; cleanup and release recheck it without
-rewriting history, reopening lifecycle or relaxing owner/HEAD/CAS, runtime, lease, retained-ref
-and transaction guards. A newly observed legacy digest is not historical hash evidence.
-New-format no-change completions may clean afterward only when their frozen prior cleanup
-set is empty; existing pre-completion proofs retain their original CAS.
+Licensed under the [Apache License 2.0](https://github.com/xuanheng-tech/worktree-controller/blob/main/LICENSE).
