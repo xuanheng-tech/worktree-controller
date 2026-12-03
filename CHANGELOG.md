@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.41.5
+
+- Stop hiding `~/.config/rclone` from commands that start in a protected canonical checkout.
+  Agent sessions there use Drive the same way as sessions in other workspaces.
+
 ## 1.41.4
 
 - Let Controller errors propagate directly when reading cleanup evidence and environment references.

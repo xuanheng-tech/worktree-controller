@@ -32,6 +32,10 @@ the exact `--expected-record-version` (CAS) read from `status --json`; reread af
    `git-finalize` and `snapshot-runner` as one direct command each: not inside
    `worktree-session`, and not through a pipe, redirect, `env` or `bash -c`. Those forms run
    under the kernel floor, where the shared `.git/config` and Controller metadata are read-only.
+   A direct governance CLI accepts literal newlines in a quoted argument. For Drive reads,
+   invoke the installed rclone client from the target checkout. Check its exit status when
+   piping output. A protected canonical checkout also mounts the trusted host tools and
+   Controller configuration read-only.
 4. **Deliver the branch.** Validate, review and commit with `$git-change-delivery`; publish the
    task branch (`--publish-existing-branch` on first push), as a direct command.
 5. **Hand off.** `handoff --path --expected-record-version --kind integration-ready --commit <oid>

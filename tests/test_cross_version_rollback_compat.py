@@ -363,7 +363,7 @@ def test_old_b677c77_upgrade_to_new_and_rollback_to_b677c77_roundtrip(tmp_path: 
         new_doc = _run_cli(
             new_src, ["doctor", "--repo", str(repository.repo), "--json"], state_home=state_home
         )
-        assert new_doc["tool_version"] == "1.41.4"
+        assert new_doc["tool_version"] == "1.41.5"
         assert new_doc["decision"]["code"] == "PASS"
 
         resumed = _run_cli(
@@ -424,7 +424,7 @@ def test_old_b677c77_upgrade_to_new_and_rollback_to_b677c77_roundtrip(tmp_path: 
             ],
             state_home=state_home,
         )
-        assert new_acq["tool_version"] == "1.41.4"
+        assert new_acq["tool_version"] == "1.41.5"
         (new_wt / "new.txt").write_text("from 1.36.6\n")
         git(new_wt, "add", "new.txt")
         git(new_wt, "commit", "-m", "commit under 1.36.6")

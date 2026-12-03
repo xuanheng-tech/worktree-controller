@@ -15,8 +15,7 @@ Mount floor (host rootfs otherwise unchanged):
 - linked worktrees held by this session (re-confirmed by ``check``): writable,
   together with their own Git admin directory and the repository's branch refs;
 - when the command starts inside a protected canonical checkout, the trusted
-  host tool directories are read-only and the rclone configuration is hidden,
-  matching the earlier canonical guard.
+  host tool directories are read-only.
 """
 
 from __future__ import annotations
@@ -208,8 +207,6 @@ def mount_arguments(
         for name in _CANONICAL_HOST_DIRS:
             if os.path.isdir(home / name):
                 arguments += ["--ro-bind", str(home / name), str(home / name)]
-        if os.path.isdir(home / ".config/rclone"):
-            arguments += ["--tmpfs", str(home / ".config/rclone")]
     return arguments
 
 
