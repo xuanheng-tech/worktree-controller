@@ -382,6 +382,18 @@ unreferenced leftover plans for already released allocations with durable releas
 An absent historical plan continues to block its dependent queries and retirement; preserve the
 remaining evidence and recover the original plan rather than infer it from a branch or receipt.
 
+### Cleanup after publication or no-change completion
+
+With `terminal_preserved_cleanup_version` 1, published integrations and completed
+no-change feature/audit tasks may use the existing preservation and `resource-clean --typed`
+flow. Require one exact remote-verified, lease-cleared publication or one verified original
+no-change completion. Every removed tree needs immutable preservation coverage.
+Plans pin the current verified proof baseline; cleanup and release recheck it without
+rewriting history, reopening lifecycle or relaxing owner/HEAD/CAS, runtime, lease, retained-ref
+and transaction guards. A newly observed legacy digest is not historical hash evidence.
+New-format no-change completions may clean afterward only when their frozen prior cleanup
+set is empty; existing pre-completion proofs retain their original CAS.
+
 ## Checks and deployment
 
 `bash scripts/check-shards [SHARDS]` is the fast integration gate; SHARDS is 1–64. Collection and
