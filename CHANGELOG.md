@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.41.8
 
 - Identify governed repositories by their policy or repository metadata across the shell floor,
   writer sessions and consumer hooks. A status query leaves ordinary Git worktrees writable.
