@@ -514,8 +514,10 @@ def _assert_allocation_allowed(
 
 
 def _default_target(repository: RepositoryInventory, task_key: str) -> Path:
+    from .floor_exec import default_worktree_root
+
     repo_name = repository.canonical_path.name
-    return Path.home() / "worktrees" / repo_name / task_key
+    return default_worktree_root() / repo_name / task_key
 
 
 def _intent_payload(intent: IntegrationIntent) -> dict[str, Any]:

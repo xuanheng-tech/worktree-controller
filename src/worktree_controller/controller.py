@@ -1205,11 +1205,12 @@ def _plan_from_snapshot(
     )
     if role == "integration" and preparing >= policy.integration_candidate_limit:
         return decide("BLOCK_INTEGRATION_SLOT", "integration preparation concurrency is occupied")
+    from .floor_exec import default_worktree_root
     from .resource_admission import AdmissionLedger, allocation_request
 
     canonical = next(item for item in repository.worktrees if item.canonical)
     request = allocation_request(repository, snapshot.repository_id, policy,
-        target=target.expanduser().absolute() if target is not None else Path.home() / "worktrees" / repository.canonical_path.name / task_key,
+        target=target.expanduser().absolute() if target is not None else default_worktree_root() / repository.canonical_path.name / task_key,
         base_oid=canonical.head, arguments={"task_key": task_key, "authority_key": authority_key})
     budget = AdmissionLedger().plan([request])
     available = "CREATE_EMERGENCY_ALLOWED" if role in EMERGENCY_ROLES else "CREATE_RECOVERY_ALLOWED" if role in RECOVERY_ROLES else "CREATE_ALLOWED"

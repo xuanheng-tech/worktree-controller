@@ -491,3 +491,72 @@ def test_writer_session_survives_a_sibling_removed_after_inventory(tmp_path: Pat
         ran = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert ran.returncode == 0, ran.stderr
         assert (held / "ok.txt").exists()
+
+
+def test_default_worktree_root_uses_optional_floor_config(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert floor_exec.default_worktree_root(tmp_path / "missing.toml") == tmp_path / "worktrees"
+
+    config = tmp_path / "floor.toml"
+    config.write_text(f'schema_version = 1\nsearch_roots = ["{tmp_path}"]\n', encoding="utf-8")
+    assert floor_exec.default_worktree_root(config) == tmp_path / "worktrees"
+
+    config.write_text(
+        f'schema_version = 1\nsearch_roots = ["{tmp_path}"]\ndefault_worktree_root = "relative"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ControllerError) as invalid:
+        floor_exec.default_worktree_root(config)
+    assert invalid.value.code == "FLOOR_CONFIG_INVALID"
+
+    custom_root = tmp_path / "workspace" / "worktrees"
+    config.write_text(
+        f'schema_version = 1\nsearch_roots = ["{tmp_path}"]\ndefault_worktree_root = "{custom_root}"\n',
+        encoding="utf-8",
+    )
+    assert floor_exec.default_worktree_root(config) == custom_root.resolve(strict=False)
+
+
+def test_acquire_respects_configured_default_worktree_root_and_keeps_legacy_paths(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from worktree_controller import lifecycle
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    custom_root = home / "workspace" / "worktrees"
+    floor_cfg = home / ".config" / "worktree-controller" / "floor.toml"
+    floor_cfg.parent.mkdir(parents=True)
+
+    with GitRepository(linked=0, policy_text=POLICY_V8) as repository:
+        adopt_canonical(repository)
+        floor_cfg.write_text(
+            f'schema_version = 1\nsearch_roots = ["{repository.root}"]\n',
+            encoding="utf-8",
+        )
+        legacy_wt, _ = acquire_one(repository, task="legacy-wt", authority="legacy-wt")
+        assert legacy_wt.parent == (home / "worktrees" / repository.repo.name).resolve(strict=False) or legacy_wt.is_relative_to(repository.root)
+
+        floor_cfg.write_text(
+            f'schema_version = 1\nsearch_roots = ["{repository.root}"]\ndefault_worktree_root = "{custom_root}"\n',
+            encoding="utf-8",
+        )
+        res = lifecycle.acquire(
+            repository.repo,
+            task_key="new-root-wt",
+            authority_key="new-root-wt",
+            module="core",
+            role="feature",
+            owner="owner-new-root",
+            branch="feat/new-root-wt",
+            base_ref="main",
+        )
+        new_path = Path(res["decision"]["path"])
+        assert new_path == custom_root.resolve(strict=False) / repository.repo.name / "new-root-wt"
+        assert new_path.is_dir()
+
+        st = status(repository.repo)
+        observed_paths = {Path(row["path"]).resolve() for row in st["worktrees"]}
+        assert legacy_wt.resolve() in observed_paths
+        assert new_path.resolve() in observed_paths

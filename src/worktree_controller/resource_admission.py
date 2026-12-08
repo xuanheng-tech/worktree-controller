@@ -154,6 +154,7 @@ def allocation_request(repository: RepositoryInventory, repository_id: str, poli
 
 
 def prepare_request(repository_path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
+    from .floor_exec import default_worktree_root
     from .policy import load_policy
 
     repository = inventory(repository_path)
@@ -162,7 +163,7 @@ def prepare_request(repository_path: Path, arguments: dict[str, Any]) -> dict[st
     if not policy.resource_admission or snapshot.repository_id is None:
         raise ControllerError("RESOURCE_ADMISSION_UNSUPPORTED", "repository has not adopted resource admission")
     base = resolve_commit(repository.canonical_path, arguments["base_ref"])
-    target = Path(arguments.get("target") or Path.home() / "worktrees" / repository.canonical_path.name / arguments["task_key"]).expanduser().absolute()
+    target = Path(arguments.get("target") or default_worktree_root() / repository.canonical_path.name / arguments["task_key"]).expanduser().absolute()
     return allocation_request(repository, snapshot.repository_id, policy, target=target, base_oid=base,
                               arguments={**arguments, "base_ref": base, "target": str(target)})
 

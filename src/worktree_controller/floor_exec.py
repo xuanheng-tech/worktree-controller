@@ -81,6 +81,26 @@ def search_roots(path: Path | None = None) -> tuple[Path, ...]:
     return tuple(resolved)
 
 
+def default_worktree_root(path: Path | None = None) -> Path:
+    """Host-declared base directory for new linked worktrees (defaults to ~/worktrees)."""
+    source = path or config_path()
+    try:
+        data = tomllib.loads(source.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return Path.home() / "worktrees"
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        raise ControllerError("FLOOR_CONFIG_INVALID", f"{source}: {exc}") from exc
+    raw = data.get("default_worktree_root")
+    if raw is None:
+        return Path.home() / "worktrees"
+    if not isinstance(raw, str) or not raw.strip() or not Path(os.path.expanduser(raw)).is_absolute():
+        raise ControllerError(
+            "FLOOR_CONFIG_INVALID",
+            f"{source}: default_worktree_root must be an absolute path",
+        )
+    return Path(os.path.expanduser(raw)).resolve(strict=False)
+
+
 @dataclass
 class GovernedRepository:
     canonical: Path

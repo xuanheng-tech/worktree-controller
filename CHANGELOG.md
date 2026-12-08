@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.41.9
+
+- Support optional host-declared `default_worktree_root` in `~/.config/worktree-controller/floor.toml`
+  for newly acquired linked worktrees (defaults to `~/worktrees` when unset; preserves compatibility
+  with existing linked worktrees at older paths).
+
 ## 1.41.8
 
 - Identify governed repositories by their policy or repository metadata across the shell floor,

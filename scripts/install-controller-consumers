@@ -173,11 +173,18 @@ def floor_config_state(home: Path) -> str:
     except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         return "invalid"
     roots = data.get("search_roots")
+    default_wt_root = data.get("default_worktree_root")
+    valid_wt_root = default_wt_root is None or (
+        isinstance(default_wt_root, str)
+        and bool(default_wt_root.strip())
+        and Path(os.path.expanduser(default_wt_root)).is_absolute()
+    )
     if (
         data.get("schema_version") == 1
         and isinstance(roots, list)
         and roots
         and all(isinstance(r, str) and Path(os.path.expanduser(r)).is_absolute() for r in roots)
+        and valid_wt_root
     ):
         return "current"
     return "invalid"
