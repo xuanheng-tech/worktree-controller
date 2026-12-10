@@ -47,9 +47,11 @@ def declarations(item: WorktreeGitState, record: MetadataRecord) -> dict[str, di
     rows = [row["build_resources"] for row in record.history if row.get("event") == EVENT]
     if not rows:
         return {}
-    if len(rows) != 1:
-        raise _fail("ambiguous build registration history")
-    proof = rows[0]
+    # A record mutation after registration leaves the proof stale: its outputs are
+    # unclassified again (typed cleanup blocks them) until the owner registers anew.
+    proof = rows[-1]
+    if proof["record_version"] != record.record_version:
+        return {}
     if (proof["head"] != item.head or proof["owner"] != record.owner
             or proof["allocation_id"] != record.allocation_id
             or proof["record_version"] != record.record_version
@@ -120,12 +122,15 @@ def register(
             raise ControllerError("HEAD_MISMATCH", "build registration HEAD changed")
         if record.role not in {"feature", "audit", "hotfix"} or record.lifecycle not in {"RETAINED", "HANDOFF_READY"}:
             raise ControllerError("INVALID_LIFECYCLE", "build registration requires an idle retained or frozen source")
-        if any(row.get("event") == EVENT for row in record.history):
+        if any(row.get("event") == EVENT
+               and row["build_resources"]["record_version"] == record.record_version
+               for row in record.history):
             raise _fail("allocation already has its exact build registration")
         life._validate_release_core(
             repo, snapshot, item, record, store=store, owner_release=owner,
-            # A registered reproducible venv is torn down by the same typed cleanup.
-            strict_identity=True, allow_registered_venv=True,
+            # Typed cleanup refuses a registered venv, and the proof pins this record
+            # version: clean the venv (resource-clean --resource-path .venv) first.
+            strict_identity=True, allow_registered_venv=False,
             allow_retained_cleanup=record.lifecycle == "RETAINED",
         )
         if record.allocation_id in snapshot.writer_leases:

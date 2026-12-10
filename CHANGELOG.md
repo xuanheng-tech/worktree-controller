@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.41.11
+
+- Revert the 1.41.10 relaxation of build-output registration: a registered venv must be cleaned
+  first (`resource-clean --resource-path .venv`). Typed cleanup refuses a registered venv, and the
+  registration proof pins the record version, so cleaning the venv afterwards wedged the proof.
+- A build registration made stale by a later record change no longer wedges the checkout: its
+  outputs count as unclassified again (typed cleanup still blocks them) and the recorded owner can
+  register them anew. A current registration still cannot be repeated.
+
 ## 1.41.10
 
 - Accept package data directories (`etc`, `share`) in a reproducible venv. Packages with

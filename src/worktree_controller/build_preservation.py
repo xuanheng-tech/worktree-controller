@@ -50,9 +50,11 @@ def generations(bound, record, *, topology=None, completed=(), completed_topolog
     events = [event for event in record.history if event.get("event") == EVENT]
     if not events:
         return [], []
-    if len(events) != 1 or events[0] != record.history[-1]:
+    # A later registration supersedes a stale one (build_resources.register); only the
+    # latest can be exact, and only while it is still the record's last event.
+    if events[-1] != record.history[-1]:
         raise _blocked("build preservation requires the exact registration record")
-    registration = events[0]["build_resources"]
+    registration = events[-1]["build_resources"]
     if not identity_matches({**bound, "expected_record_version": record.record_version - 1}, bound, record):
         raise _blocked("build preservation registration identity changed")
     allocation = p.evidence_root() / bound["repository_id"] / bound["allocation_id"]
