@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.41.12
+
+- Typed-cleanup runtime evidence no longer records the launchers of the calling process as a
+  host visibility gap. A privileged launcher such as `sudo` is unreadable and gets a new PID on each
+  call, so the plan identity of a dry-run never matched its apply. Unrelated unreadable processes
+  are still reported, and positive references still block.
+
 ## 1.41.11
 
 - Revert the 1.41.10 relaxation of build-output registration: a registered venv must be cleaned

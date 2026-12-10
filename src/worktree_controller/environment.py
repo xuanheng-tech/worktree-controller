@@ -15,7 +15,7 @@ from typing import Any
 
 from .git_backend import head_paths, tracked_paths
 from .models import ControllerError, RepositoryInventory, WriterHolder
-from .writer_lease import boot_id
+from .writer_lease import boot_id, own_ancestry
 
 SAFE_CACHE_PARTS = frozenset(
     {
@@ -1038,6 +1038,10 @@ def runtime_authority_evidence(
         "host_visibility_gaps": [],
         "scan_uncertainties": [],
     }
+    # The launchers of this request are not users of the checkout. A privileged one
+    # (sudo) is unreadable and has a fresh PID on every call, which made a dry-run plan
+    # identity unreproducible by the apply that follows it. This process is readable.
+    launchers = own_ancestry() - {os.getpid()}
     for scan in scans:
         if scan.identity is None and not scan.issues:
             continue  # Confirmed gone.
@@ -1085,7 +1089,7 @@ def runtime_authority_evidence(
             result["scan_uncertainties"].append(
                 {**row, "classification": "SCAN_UNCERTAIN", "lineage_issue": lineage_issue}
             )
-        elif scan.issues:
+        elif scan.issues and int(scan.path.name) not in launchers:
             result["host_visibility_gaps"].append(
                 {
                     **row,
