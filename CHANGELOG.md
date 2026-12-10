@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.41.10
+
+- Accept package data directories (`etc`, `share`) in a reproducible venv. Packages with
+  `data_files` such as jupyter install there; every such venv previously failed typed cleanup
+  and blocked release.
+- Let build-output registration proceed while the reproducible venv is still registered. The
+  same typed cleanup tears both down; registration no longer waits on a cleanup it blocks.
+- `archive-retained` also freezes a clean active hotfix or a frozen handoff (feature, audit or
+  hotfix) on its exact branch for guarded release. Hotfixes cannot park and a superseded handoff
+  had no release path. No delivery is asserted; ownership, cleanliness, lease, lineage and
+  plan-id checks are unchanged.
+
 ## 1.41.9
 
 - Support optional host-declared `default_worktree_root` in `~/.config/worktree-controller/floor.toml`

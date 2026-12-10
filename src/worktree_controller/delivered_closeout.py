@@ -38,6 +38,18 @@ STATE = "RELEASE_READY"
 EVENT = "DELIVERED_CHECKOUT_CLOSED"
 ARCHIVE_CONTRACT = "retained-checkout-archive/v1"
 ARCHIVE_STATE = "ARCHIVED"
+# Clean idle sources an owner may freeze on their exact branch. Hotfixes cannot park, and
+# a frozen handoff whose content was superseded has no other release path.
+ARCHIVE_SOURCES = frozenset(
+    {
+        ("feature", "RETAINED"),
+        ("audit", "RETAINED"),
+        ("feature", "HANDOFF_READY"),
+        ("audit", "HANDOFF_READY"),
+        ("hotfix", "ACTIVE"),
+        ("hotfix", "HANDOFF_READY"),
+    }
+)
 ARCHIVE_EVENT = "RETAINED_CHECKOUT_ARCHIVED"
 NO_CHANGE_CONTRACT = "no-change-cleanup-closeout/v1"
 NO_CHANGE_RECOVERY_EVENT = "NO_CHANGE_CLEANUP_RECONCILED"
@@ -462,6 +474,7 @@ def _eligible(
     require_publication: bool = True,
     allow_registered_venv: bool = False,
     for_typed_cleanup: bool = False,
+    archive: bool = False,
 ) -> dict[str, str]:
     from .lifecycle import (
         _typed_runtime_blockers,
@@ -476,12 +489,22 @@ def _eligible(
         raise ControllerError(
             "CLOSEOUT_TARGET_INVALID", "closeout requires an attached linked checkout"
         )
-    if record.role not in {"feature", "audit"} or record.lifecycle != state:
+    if archive:
+        if require_publication or (record.role, record.lifecycle) not in ARCHIVE_SOURCES:
+            raise ControllerError(
+                "INVALID_LIFECYCLE",
+                "archive requires a retained feature/audit, active hotfix or frozen handoff",
+            )
+    elif state == ARCHIVE_STATE and record.lifecycle == ARCHIVE_STATE:
+        # Release of an archive re-checks the frozen facts; its receipt was verified first.
+        if record.role not in {role for role, _lifecycle in ARCHIVE_SOURCES}:
+            raise ControllerError("INVALID_LIFECYCLE", "archive release role is invalid")
+    elif record.role not in {"feature", "audit"} or record.lifecycle != state:
         raise ControllerError(
             "INVALID_LIFECYCLE", f"closeout requires {state} feature/audit lifecycle"
         )
     if (
-        state == "RETAINED"
+        (archive or state == "RETAINED")
         and not require_publication
         and any(
             other.allocation_id != record.allocation_id
@@ -495,7 +518,17 @@ def _eligible(
         )
     if not item.clean:
         raise ControllerError("DIRTY_WORKTREE", "closeout requires a clean checkout")
-    if record.handoff_commit or record.finalizer_record_id or record.finalizer_commit:
+    frozen_handoff = (
+        (
+            (archive and record.lifecycle == "HANDOFF_READY")
+            or (state == ARCHIVE_STATE and record.lifecycle == ARCHIVE_STATE)
+        )
+        and record.handoff_commit == item.head
+        and record.finalizer_commit in {None, item.head}
+    )
+    if not frozen_handoff and (
+        record.handoff_commit or record.finalizer_record_id or record.finalizer_commit
+    ):
         raise ControllerError(
             "HANDOFF_EVIDENCE_PRESENT", "frozen handoffs require their existing release flow"
         )
@@ -620,14 +653,14 @@ def _archive_receipt_binding(
             or receipt["receipt_id"] != receipt_id
             or receipt["plan_id"] != _digest(plan)
             or event["event"] != ARCHIVE_EVENT
-            or event["from"] != "RETAINED"
+            or event["from"] != original.lifecycle
             or event["to"] != ARCHIVE_STATE
             or event["owner"] != original.owner
             or event["archive_plan_id"] != receipt["plan_id"]
             or event["archive_receipt_sha256"]
             != _digest({key: value for key, value in receipt.items() if key != "after_record"})
             or plan["repository_id"] != repository_id
-            or original.lifecycle != "RETAINED"
+            or (original.role, original.lifecycle) not in ARCHIVE_SOURCES
             or plan["owner_release"] != original.owner
             or not plan["actor"].strip()
             or plan["target_path"] != str(target)
@@ -974,9 +1007,10 @@ def archive_retained(
                 snapshot,
                 item,
                 record,
-                state="RETAINED",
+                state=record.lifecycle,
                 require_publication=False,
                 allow_registered_venv=True,
+                archive=True,
             )
             from .lifecycle import _release_resource_actions
 

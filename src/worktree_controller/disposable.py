@@ -501,12 +501,19 @@ def _venv_identity(root: Path, resource: Path) -> dict[str, Any]:
         "lib",
         "lib64",
         "include",
+        # Package data_files install under the venv prefix (for example jupyter).
+        "etc",
+        "share",
     }
     if any(path.name not in allowed for path in resource.iterdir()):
         raise _blocked("venv contains unknown top-level content")
     for directory in (resource / "bin", resource / "lib"):
         if directory.is_symlink() or not directory.is_dir():
             raise _blocked("venv bin/lib must be local directories", "RESOURCE_PATH_ESCAPE")
+    for name in ("etc", "share"):
+        directory = resource / name
+        if os.path.lexists(directory) and (directory.is_symlink() or not directory.is_dir()):
+            raise _blocked("venv data directories must be local directories", "RESOURCE_PATH_ESCAPE")
     python = resource / "bin/python"
     target = python.resolve(strict=True)
     major_minor = ".".join(version.split(".")[:2])

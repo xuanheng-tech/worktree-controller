@@ -124,7 +124,8 @@ def register(
             raise _fail("allocation already has its exact build registration")
         life._validate_release_core(
             repo, snapshot, item, record, store=store, owner_release=owner,
-            strict_identity=True, allow_registered_venv=False,
+            # A registered reproducible venv is torn down by the same typed cleanup.
+            strict_identity=True, allow_registered_venv=True,
             allow_retained_cleanup=record.lifecycle == "RETAINED",
         )
         if record.allocation_id in snapshot.writer_leases:

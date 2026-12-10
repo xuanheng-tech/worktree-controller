@@ -121,7 +121,7 @@ wheels = [
 
 [[package]]
 name = "worktree-controller"
-version = "1.41.9"
+version = "1.41.10"
 source = { editable = "." }
 
 [package.optional-dependencies]
