@@ -40,7 +40,8 @@ Other users and unresolved process evidence continue to occupy the allocation. W
 checkout resource admission waits, it can also settle dead executions that still hold budget.
 
 Every new integration validation resolves the Snapshot Runner receipt against the exact
-candidate and base. For a SHA-256 test receipt, pass the log as
+candidate and base. If the executable is missing from PATH, validation reports
+`SNAPSHOT_RUNNER_UNAVAILABLE`. For a SHA-256 test receipt, pass the log as
 `--tests-evidence-file PATH` alongside `--tests-receipt-id sha256:<digest>`.
 The hash covers the original file bytes. See [candidate review evidence](publishing.md#candidate-review-evidence).
 
@@ -890,13 +891,15 @@ caused it. Outstanding grants are visible in `branch-retirement-executions --act
 `branch-retirement-verify` (`RETIREMENT_AUTHORIZATION_ACTIVE`, for the granted operation only) and
 in `doctor` (`RETIREMENT_AUTHORIZATION_OUTSTANDING`).
 
-A grant expires on its own clock without releasing anything: expiry means the claim needs
-verification, never that the work is done. An expired grant still fences occupancy, still has to be
-settled or abandoned with its token, and a settlement that lands late is recorded as
-`grant_expired_at_settle` rather than refused, so a slow remote compare-and-delete can still be
-attested honestly. `--holder` binds the grant to the caller's own process tree (`self` or
-`ancestor:<program>`); a detached pid is refused, because naming somebody else's process proves
-nothing.
+An expired grant still fences occupancy. Settlement requires the token and records a late
+completion as `grant_expired_at_settle`. To abandon without the token, the grant must have expired
+and its holder must belong to a prior boot. Supply `--reason`. The evidence records
+`authority: expired-prior-boot` and both boot IDs. With either authority, a present ref gives
+`ABANDONED_NO_EFFECT`. An absent ref gives `ABANDONED_ABSENT_INTEGRATED` if the current integration
+ref contains the expected commit. Otherwise doctor flags `ABANDONED_UNATTESTED_REMOVAL`.
+
+`--holder` binds the grant to the caller's own process tree (`self` or `ancestor:<program>`).
+A detached pid is refused because naming somebody else's process does not establish ownership.
 
 `branch-retirement-verify` remains the released pre-mutation verdict, and
 `branch-retirement-record` remains the released filing path. Both are now Controller-observed rather

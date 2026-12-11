@@ -180,3 +180,10 @@ def test_timeout_fails_closed_as_invalid_snapshot_receipt(monkeypatch):
     with pytest.raises(ControllerError) as exc:
         verify()
     assert exc.value.code == "INVALID_SNAPSHOT_RECEIPT"
+
+
+def test_missing_snapshot_runner(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ControllerError, match="snapshot-runner not found on PATH") as exc:
+        verify()
+    assert exc.value.code == "SNAPSHOT_RUNNER_UNAVAILABLE"

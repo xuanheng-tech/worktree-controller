@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.41.13
+
+- Allow reasoned abandonment of expired retirement grants from a prior boot. Record both boot IDs
+  and classify absent refs by whether the integration ref contains the expected commit. Snapshot
+  validation reports `SNAPSHOT_RUNNER_UNAVAILABLE` when the executable is missing from PATH.
+
 ## 1.41.12
 
 - Typed-cleanup runtime evidence no longer records the launchers of the calling process as a

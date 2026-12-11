@@ -89,6 +89,10 @@ def verify_candidate_snapshot(
             timeout=_SNAPSHOT_READ_TIMEOUT_SECONDS,
         )
         result = json.loads(read.stdout)
+    except FileNotFoundError as exc:
+        raise ControllerError(
+            "SNAPSHOT_RUNNER_UNAVAILABLE", "snapshot-runner not found on PATH"
+        ) from exc
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise ControllerError(
             "INVALID_SNAPSHOT_RECEIPT", "Snapshot Runner could not verify the candidate review"

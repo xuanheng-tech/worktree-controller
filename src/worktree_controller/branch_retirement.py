@@ -23,6 +23,7 @@ from uuid import UUID
 from . import cleanup_evidence as e
 from . import retirement_adapters as adapters
 from . import retirement_execution as execution
+from . import writer_lease
 from .git_backend import (
     RepositoryInventory,
     _git,
@@ -1505,7 +1506,7 @@ def complete_branch_retirement(
                 grant,
                 classification="EXECUTION_REPORTED_FAILURE",
                 reason=str(result["outcome"]),
-                repository=repository,
+                live_refs=_live_refs(repository, grant),
             )
             return _payload(
                 "branch-retirement-complete",
@@ -1545,7 +1546,7 @@ def complete_branch_retirement(
                 grant,
                 classification="EXECUTION_OBSERVATION_MISMATCH",
                 reason=",".join(blockers),
-                repository=repository,
+                live_refs=_live_refs(repository, grant),
             )
             return _payload(
                 "branch-retirement-complete",
@@ -1703,14 +1704,10 @@ def _abandon(
     *,
     classification: str,
     reason: str,
-    repository: RepositoryInventory,
+    live_refs: Mapping[str, str | None],
+    authority_evidence: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Close one authorization with immutable evidence; never mint a receipt here.
-
-    A ref that is gone without the Controller having observed the authorized
-    transition is an attention item, not a completed retirement: absence alone does
-    not say who caused it.
-    """
+    """Close one authorization with immutable evidence of the observed refs and authority."""
 
     _crash_point("retirement_abandon_started")
     evidence = e.write(
@@ -1727,7 +1724,8 @@ def _abandon(
             "classification": classification,
             "reason": reason,
             "bound": grant["observed"],
-            "live_refs": _live_refs(repository, grant),
+            "live_refs": live_refs,
+            **(authority_evidence or {}),
             "reconciled_at": now_iso(),
         },
     )
@@ -1746,10 +1744,7 @@ def branch_retirement_executions(
 ) -> dict[str, Any]:
     """Inspect or retire an outstanding execution authorization.
 
-    ``abandon`` never mints a completion receipt.  An authorization whose ref is
-    already gone without the Controller having observed the authorized transition
-    becomes immutable evidence and a visible attention item, not a blessed
-    retirement - absence alone does not prove who caused it.
+    ``abandon`` records the observed ref state without filing a completion receipt.
     """
 
     if action not in {"list", "inspect", "abandon"}:
@@ -1803,22 +1798,44 @@ def branch_retirement_executions(
                     is not None,
                 },
             )
+        authority_evidence = None
         if token is None:
-            raise ControllerError(
-                "AUTHORIZATION_TOKEN_REQUIRED",
-                "abandoning a grant needs the execution token: holder liveness is not authority, "
-                "because flock dies with the process while the mutation may not have run at all",
-            )
-        if not hmac.compare_digest(str(grant["token"]), str(token)):
+            holder_boot = _grant_holder(grant).boot_id
+            current_boot = writer_lease.boot_id() if grant_expired(grant) else None
+            if current_boot is None or current_boot == holder_boot:
+                raise ControllerError(
+                    "AUTHORIZATION_TOKEN_REQUIRED",
+                    "abandon requires the execution token unless the grant has expired "
+                    "and its holder belongs to a prior boot",
+                )
+            if not reason or not reason.strip():
+                raise ControllerError("INVALID_REQUEST", "--reason is required for tokenless abandon")
+            authority_evidence = {
+                "authority": "expired-prior-boot",
+                "holder_boot_id": holder_boot,
+                "current_boot_id": current_boot,
+            }
+        elif not hmac.compare_digest(str(grant["token"]), str(token)):
             raise ControllerError("AUTHORIZATION_TOKEN_MISMATCH", "execution token differs")
-        present = public_refs(repository.canonical_path).get(str(grant["ref"])) is not None
-        classification = "ABANDONED_NO_EFFECT" if present else "ABANDONED_UNATTESTED_REMOVAL"
+
+        live_refs = _live_refs(repository, grant)
+        integrated_oid = live_refs[grant["integrated_ref"]]
+        if live_refs[grant["ref"]] is not None:
+            classification = "ABANDONED_NO_EFFECT"
+        elif integrated_oid is not None and _git(
+            repository.canonical_path, "merge-base", "--is-ancestor", "--",
+            grant["expected_oid"], integrated_oid, check=False,
+        ).returncode == 0:
+            classification = "ABANDONED_ABSENT_INTEGRATED"
+        else:
+            classification = "ABANDONED_UNATTESTED_REMOVAL"
         evidence = _abandon(
             store,
             grant,
             classification=classification,
             reason=reason or "operator abandon",
-            repository=repository,
+            live_refs=live_refs,
+            authority_evidence=authority_evidence,
         )
         return _payload(
             "branch-retirement-executions",

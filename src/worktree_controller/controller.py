@@ -217,10 +217,8 @@ def _retirement_execution_findings(
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Outstanding retirement grants and removals nobody can attest.
 
-    A grant is live work in someone else's hands, so it is reported without being
-    called a failure.  An abandoned removal is different: the ref is gone and the
-    Controller never observed the authorized transition, so it must stay visible
-    instead of leaving ``branch-retirement-status`` at PARTIAL with no explanation.
+    Report open grants and flag abandoned removals whose expected commit
+    could not be traced to the integration ref at abandonment.
     """
 
     directory = store.branch_retirement_authorizations_dir

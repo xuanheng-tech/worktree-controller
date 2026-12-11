@@ -878,8 +878,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--action", choices=("list", "inspect", "abandon"), required=True
     )
     retirement_executions_parser.add_argument("--authorization-id")
-    retirement_executions_parser.add_argument("--token")
-    retirement_executions_parser.add_argument("--reason")
+    retirement_executions_parser.add_argument(
+        "--token",
+        help="required for abandon unless the grant has expired and its holder is from a prior boot",
+    )
+    retirement_executions_parser.add_argument("--reason", help="required for tokenless abandon")
 
     retirement_record_parser = commands.add_parser(
         "branch-retirement-record",

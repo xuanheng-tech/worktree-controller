@@ -37,6 +37,7 @@ from worktree_controller.branch_retirement import (
 from worktree_controller.branch_retirement import (
     grant_expired as retirement_grant_expired,
 )
+from worktree_controller.controller import doctor
 from worktree_controller.git_backend import inventory
 from worktree_controller.models import ControllerError
 from worktree_controller.store import MetadataStore
@@ -252,7 +253,7 @@ def test_abandonment_never_mints_a_receipt(tmp_path: Path) -> None:
             reason="executor died mid-flight",
         )["decision"]
         assert abandoned["code"] == "RETIREMENT_EXECUTION_ABANDONED"
-        assert abandoned["classification"] == "ABANDONED_UNATTESTED_REMOVAL"
+        assert abandoned["classification"] == "ABANDONED_ABSENT_INTEGRATED"
         assert abandoned["receipt_filed"] is False
         status = branch_retirement_status(repository.repo, plan_id=plan["plan_id"])["decision"]
         assert status["completed_operations"] == []
@@ -263,7 +264,85 @@ def test_abandonment_never_mints_a_receipt(tmp_path: Path) -> None:
         assert "ABSENT_UNATTESTED" in verify["blockers"]
         evidence = Path(abandoned["evidence"]["path"])
         assert evidence.is_file() and os.access(evidence, os.W_OK) is False
-        assert json.loads(evidence.read_text())["classification"] == "ABANDONED_UNATTESTED_REMOVAL"
+        document = json.loads(evidence.read_text())
+        assert document["classification"] == "ABANDONED_ABSENT_INTEGRATED"
+        assert "authority" not in document
+
+
+@pytest.mark.parametrize(
+    ("ref_state", "classification"),
+    [
+        ("present", "ABANDONED_NO_EFFECT"),
+        ("integrated", "ABANDONED_ABSENT_INTEGRATED"),
+        ("diverged", "ABANDONED_UNATTESTED_REMOVAL"),
+    ],
+)
+def test_abandon_expired_prior_boot(monkeypatch, ref_state, classification) -> None:
+    with GitRepository(linked=0, policy_text=POLICY_MANUAL) as repository:
+        grant = _authorize(repository, _planned(repository))["authorization"]
+        monkeypatch.setattr("worktree_controller.writer_lease.boot_id", lambda: "next-boot")
+        monkeypatch.setattr(
+            "worktree_controller.branch_retirement.now_iso", lambda: "2100-01-01T00:00:00Z"
+        )
+        if ref_state != "present":
+            assert _cas(repository, grant["ref"], grant["expected_oid"]) == 0
+        if ref_state == "diverged":
+            prior_commit = git(repository.repo, "rev-parse", grant["expected_oid"] + "^")
+            git(repository.repo, "update-ref", grant["integrated_ref"], prior_commit)
+
+        abandoned = branch_retirement_executions(
+            repository.repo,
+            action="abandon",
+            authorization_id=grant["authorization_id"],
+            reason="reconciling after reboot",
+        )["decision"]
+        assert abandoned["classification"] == classification
+        assert abandoned["receipt_filed"] is False
+        evidence = json.loads(Path(abandoned["evidence"]["path"]).read_text())
+        assert evidence["classification"] == classification
+        assert evidence["reason"] == "reconciling after reboot"
+        assert evidence["authority"] == "expired-prior-boot"
+        assert evidence["holder_boot_id"] == grant["holder"]["boot_id"]
+        assert evidence["current_boot_id"] == "next-boot"
+        store = MetadataStore(inventory(repository.repo).common_dir)
+        assert outstanding_retirement_authorizations(store) == []
+        assert not any(store.branch_retirement_receipts_dir.glob("*.json"))
+        report = doctor(repository.repo)
+        warnings = {item["code"] for item in report["warnings"]}
+        assert ("RETIREMENT_REMOVAL_UNATTESTED" in warnings) == (ref_state == "diverged")
+        assert (report["decision"]["code"] == "FAIL") == (ref_state == "diverged")
+
+
+def test_abandon_tokenless_requires_expiry_prior_boot_and_reason(monkeypatch) -> None:
+    with GitRepository(linked=0, policy_text=POLICY_MANUAL) as repository:
+        grant = _authorize(repository, _planned(repository))["authorization"]
+        request = dict(action="abandon", authorization_id=grant["authorization_id"])
+        with monkeypatch.context() as reboot:
+            reboot.setattr("worktree_controller.writer_lease.boot_id", lambda: "next-boot")
+            with pytest.raises(ControllerError) as live:
+                branch_retirement_executions(repository.repo, **request, reason="after reboot")
+            assert live.value.code == "AUTHORIZATION_TOKEN_REQUIRED"
+
+        monkeypatch.setattr(
+            "worktree_controller.branch_retirement.now_iso", lambda: "2100-01-01T00:00:00Z"
+        )
+        monkeypatch.setattr("worktree_controller.branch_retirement.holder_is_live", lambda _: False)
+        with pytest.raises(ControllerError) as same_boot:
+            branch_retirement_executions(repository.repo, **request, reason="same boot")
+        assert same_boot.value.code == "AUTHORIZATION_TOKEN_REQUIRED"
+        monkeypatch.setattr("worktree_controller.writer_lease.boot_id", lambda: "next-boot")
+        with pytest.raises(ControllerError) as no_reason:
+            branch_retirement_executions(repository.repo, **request)
+        assert no_reason.value.code == "INVALID_REQUEST"
+        with pytest.raises(ControllerError) as wrong_token:
+            branch_retirement_executions(
+                repository.repo, **request, token="wrong", reason="after reboot"
+            )
+        assert wrong_token.value.code == "AUTHORIZATION_TOKEN_MISMATCH"
+        listed = branch_retirement_executions(repository.repo, action="list")["decision"]
+        assert [item["authorization_id"] for item in listed["authorizations"]] == [
+            grant["authorization_id"]
+        ]
 
 
 def test_one_grant_per_plan_and_operation_and_replay_is_idempotent(tmp_path: Path) -> None:

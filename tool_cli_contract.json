@@ -784,7 +784,7 @@
         "the compare-and-delete tuple: ref, expected_oid, integrated_ref, expected_integrated_oid, tracking_ref"
       ],
       "settlement": "complete takes the exclusive repository lock, re-observes the refs and re-derives the digest, and files a receipt only for exactly one authorized delta: the target ref moved from its expected OID to absent",
-      "abandonment": "the token holder, or a settled dead-holder observation, may close a grant; closing never files a receipt because absence alone does not prove who caused it, and writes immutable evidence instead",
+      "abandonment": "abandon writes immutable evidence and no receipt: ABANDONED_NO_EFFECT for a present ref, ABANDONED_ABSENT_INTEGRATED for an absent ref whose expected commit is reachable from the current integrated_ref, otherwise ABANDONED_UNATTESTED_REMOVAL",
       "fence": "while a grant is outstanding: a second grant for the same plan and operation is refused, verify reports RETIREMENT_AUTHORIZATION_ACTIVE for the granted operation only, legacy branch-retirement-record refuses that operation, and MetadataStore.write_record refuses to create a new binding for the granted allocation with RETIREMENT_EXECUTION_ACTIVE",
       "not_claimed": [
         "a lock held by the caller: the Controller neither accepts nor verifies a caller lock assertion",
@@ -847,7 +847,7 @@
         "retirement_abandon_started",
         "retirement_abandon_evidence_written"
       ],
-      "abandonment_authority": "the execution token only; holder liveness is reported by inspect as information because flock dies with the process while the mutation may never have run",
+      "abandonment_authority": "the execution token, or an expired grant with a holder from a prior boot and an explicit reason; tokenless evidence includes authority=expired-prior-boot, holder_boot_id and current_boot_id",
       "authority_blockers": [
         "ALLOCATION_BOUND",
         "ALLOCATION_NOT_RELEASED",
@@ -892,7 +892,7 @@
         "RETIREMENT_EXECUTION_ACTIVE",
         "UNKNOWN_RETIREMENT_AUTHORIZATION"
       ],
-      "expiry": "expiry means the claim needs verification, never that the work is done: an expired grant still fences occupancy, still requires settle or abandon with the token, and a settlement after expiry is recorded as grant_expired_at_settle rather than refused",
+      "expiry": "an expired grant still fences occupancy until settlement or abandonment; settlement requires the token and records grant_expired_at_settle",
       "plan_recipe": {
         "contract": "retirement-execution-recipe/v1",
         "schema_version": 1,
@@ -1142,7 +1142,7 @@
   "session_launcher_entrypoint": "worktree-session",
   "session_entrypoint": "worktree-session-end",
   "tool_name": "worktree-controller",
-  "tool_version": "1.41.12",
+  "tool_version": "1.41.13",
   "delivered_closeout_version": 1,
   "retained_archive_version": 1,
   "retention_convergence_version": 2,
